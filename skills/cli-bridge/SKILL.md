@@ -15,7 +15,7 @@ Use this skill to delegate local-codebase execution tasks to the user's installe
 - **Delegate to `agy-cli-bridge_bridge` (Default: `dsh`)**:
   - Multi-file implementation, refactoring, deep debugging, test-fix loops, and long-horizon autonomous coding.
   - Because `dsh` runs in native `--profile headless --json` mode, it preserves full interleaved `reasoning_content`, ~95–99% prompt cache hit rate, native coding presets, and unlimited multi-step self-verification loops.
-  - Switch `engine` to `"pi"`, `"codex"`, `"claude"`, or `"opencode"` whenever requested by the user or better suited for a specific task.
+  - Switch `engine` to `"pi"`, `"codex"`, `"claude"`, `"opencode"`, or `"gemini"` whenever requested by the user or better suited for a specific task.
 
 ## 2. Available MCP Tools (`agy-cli-bridge_bridge`)
 

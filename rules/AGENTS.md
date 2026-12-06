@@ -3,6 +3,6 @@
 当本插件启用时，遵循以下高低搭配分工，兼顾架构质量与执行速度/性价比：
 
 1. **主模型负责规划与把关**：由主模型完成需求理解、架构拆解、关键约束制定、以及最终代码 diff 复核与验收。涉及联网搜索、浏览器交互、图片生成及极小改动（1~3 行）直接由主模型处理。
-2. **具体编码与长链排错交给原生 CLI 执行**：遇到多文件开发、重构、复杂功能实现或“运行测试 → 排错 → 修复”闭环任务时，优先通过 `agy-cli-bridge_bridge` 的 `cli_worker_run` 派发给默认本地 CLI 引擎（默认 `dsh`，也可按需指定 `pi` / `codex` / `claude` / `opencode`）。
+2. **具体编码与长链排错交给原生 CLI 执行**：遇到多文件开发、重构、复杂功能实现或“运行测试 → 排错 → 修复”闭环任务时，优先通过 `agy-cli-bridge_bridge` 的 `cli_worker_run` 派发给默认本地 CLI 引擎（默认 `dsh`，也可按需指定 `pi` / `codex` / `claude` / `opencode` / `gemini`）。
 3. **非阻塞等待与上下文续接**：若 `cli_worker_run` 返回 `stillRunning: true`，使用 `cli_worker_run({ taskId, waitOnly: true })` 继续等待；验收发现需要返工时，优先传回 `sessionId` 让原引擎带着完整上下文修改。
 4. **可视化监控**：首次派发任务时可附带 `[CLI 引擎桥](sidecar://agy-cli-bridge/monitor/)` 快捷入口，方便用户在右侧栏实时查看步骤、缓存命中率、思考/工具时间轴并一键中止。

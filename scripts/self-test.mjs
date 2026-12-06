@@ -16,8 +16,12 @@ import {
   applyEngineJsonEvent,
   buildEngineLaunch,
   buildSpawnSpec,
+  detectAllEngines,
+  findBinaryOnPath,
   inspectDshConfig,
   inspectWorkspaceDiff,
+  readVersionFromPackageJson,
+  resolveWindowsCmdShim,
   syncDshHeadlessConfig
 } from '../lib/adapters.mjs';
 import {
@@ -27,6 +31,7 @@ import {
   resetUsageStats,
   upsertTask
 } from '../lib/store.mjs';
+import { createCliBridgeRunner } from '../lib/runner.mjs';
 import { createBridgeMcpServer } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
@@ -39,7 +44,7 @@ function rawHttpRequest({ port, method = 'GET', path = '/', headers = {}, body =
       let data = '';
       res.setEncoding('utf8');
       res.on('data', chunk => { data += chunk; });
-      res.on('end', () => resolveReq({ status: res.statusCode, body: data }));
+      res.on('end', () => resolveReq({ status: res.statusCode, headers: res.headers, body: data }));
     });
     req.on('error', rejectReq);
     if (body) req.write(body);
@@ -97,11 +102,13 @@ try {
   const resetSt = resetUsageStats(dataDir);
   assert.equal(resetSt.allTime.tasks, 0);
 
-  // 2. All 6 CLI launch specs + Gemini CLI JSON event parsing
+  // 2. All 6 CLI launch specs + Gemini & Claude JSON event parsing (regression tests)
   const codexResume = buildEngineLaunch({
-    engine: 'codex', binPath: 'codex.exe', prompt: 'fix', cwd: tempRoot, sessionId: 't1', model: 'gpt-5'
+    engine: 'codex', binPath: 'codex.exe', prompt: 'fix', cwd: tempRoot, sessionId: 't1', model: 'gpt-5', permission: 'full-access'
   });
-  assert.deepEqual(codexResume.args, ['exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5', 't1', '-']);
+  assert.deepEqual(codexResume.args, [
+    'exec', 'resume', '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-m', 'gpt-5', 't1', '-'
+  ]);
 
   const claudeRun = buildEngineLaunch({ engine: 'claude', binPath: 'claude.exe', prompt: 'test', cwd: tempRoot });
   assert.ok(claudeRun.args.includes('--permission-prompts') && claudeRun.args.includes('auto'));
@@ -109,13 +116,30 @@ try {
   const piRo = buildEngineLaunch({ engine: 'pi', binPath: 'pi.exe', prompt: 'check', cwd: tempRoot, permission: 'read-only' });
   assert.ok(piRo.args.includes('--no-mcp'));
 
+  const opencodeMultiline = buildEngineLaunch({
+    engine: 'opencode', binPath: 'opencode.exe', prompt: 'line1\nline2', cwd: tempRoot, permission: 'full-access', tempDir: join(tempRoot, 'tmp')
+  });
+  assert.ok(opencodeMultiline.args.includes('--auto'));
+  assert.ok(opencodeMultiline.args.includes('--file'));
+  assert.ok(opencodeMultiline.cleanupFile && existsSync(opencodeMultiline.cleanupFile));
+
+  const opencodeCmdMultiline = buildEngineLaunch({
+    engine: 'opencode', binPath: 'opencode.cmd', prompt: 'first\nsecond', cwd: tempRoot, tempDir: join(tempRoot, 'tmp')
+  });
+  assert.ok(!opencodeCmdMultiline.args.join(' ').includes('\n'), 'Windows .cmd fallback must never pass raw newlines in cmdline args');
+  assert.ok(opencodeCmdMultiline.args.join(' ').includes('--file'));
+
   const geminiRun = buildEngineLaunch({
     engine: 'gemini', binPath: 'gemini.exe', prompt: 'refactor', cwd: tempRoot, model: 'gemini-2.5-pro', sessionId: 'g-1'
   });
-  assert.deepEqual(geminiRun.args, ['--output-format', 'stream-json', '--approval-mode', 'yolo', '-m', 'gemini-2.5-pro', '--resume', 'g-1', '-p', '']);
+  assert.deepEqual(geminiRun.args, [
+    '--output-format', 'stream-json', '--approval-mode', 'yolo', '-m', 'gemini-2.5-pro', '--resume', 'g-1',
+    '-p', 'Follow the task instructions provided via stdin.'
+  ]);
 
   const gTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
   applyEngineJsonEvent('gemini', { type: 'init', session_id: 'gem_123', model: 'gemini-2.5-pro' }, gTask);
+  applyEngineJsonEvent('gemini', { type: 'tool_use', tool_name: 'read_file', parameters: { file_path: 'readonly.js' } }, gTask);
   applyEngineJsonEvent('gemini', { type: 'tool_use', tool_name: 'write_file', parameters: { file_path: 'a.js' } }, gTask);
   applyEngineJsonEvent('gemini', { type: 'message', role: 'assistant', delta: true, content: 'Hello ' }, gTask);
   applyEngineJsonEvent('gemini', { type: 'message', role: 'assistant', delta: true, content: 'Gemini' }, gTask);
@@ -124,9 +148,36 @@ try {
   assert.equal(gTask.finalText, 'Hello Gemini');
   assert.equal(gTask.usage.cacheHitPercent, 90);
   assert.equal(gTask.usage.costUsd, 0.002);
-  assert.deepEqual(gTask.touchedFiles, ['a.js']);
+  assert.deepEqual(gTask.touchedFiles, ['a.js'], 'read_file must NOT pollute touchedFiles');
 
-  // 3. DSH large YAML sync & backup
+  // 3. Claude Code stream-json anti-double-counting + cache_creation + total_cost_usd
+  const cTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
+  applyEngineJsonEvent('claude', {
+    type: 'assistant',
+    session_id: 'cl_1',
+    message: {
+      model: 'claude-sonnet-4',
+      usage: { input_tokens: 200, cache_creation_input_tokens: 300, cache_read_input_tokens: 4500, output_tokens: 100 },
+      content: [
+        { type: 'tool_use', name: 'Read', input: { file_path: 'ignore_me.ts' } },
+        { type: 'tool_use', name: 'Edit', input: { file_path: 'src/app.ts' } }
+      ]
+    }
+  }, cTask);
+  applyEngineJsonEvent('claude', {
+    type: 'result',
+    total_cost_usd: 0.0123,
+    usage: { input_tokens: 200, cache_creation_input_tokens: 300, cache_read_input_tokens: 4500, output_tokens: 100 },
+    result: 'Done!'
+  }, cTask);
+  assert.equal(cTask.usage.inputTokens, 500, 'Claude result must NOT double-count assistant usage');
+  assert.equal(cTask.usage.cacheReadTokens, 4500);
+  assert.equal(cTask.usage.outputTokens, 100);
+  assert.equal(cTask.usage.cacheHitPercent, 90);
+  assert.equal(cTask.usage.costUsd, 0.0123);
+  assert.deepEqual(cTask.touchedFiles, ['src/app.ts']);
+
+  // 4. DSH large YAML sync & backup
   const fakeHome = join(tempRoot, 'home');
   mkdirSync(join(fakeHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
   mkdirSync(join(fakeHome, '.dsh', 'profiles', 'headless'), { recursive: true });
@@ -137,7 +188,17 @@ try {
   assert.equal(syncDshHeadlessConfig(fakeHome).ok, true);
   assert.ok(existsSync(join(fakeHome, '.dsh', 'profiles', 'headless', 'cordis.patch.yml.bak')));
 
-  // 4. Workspace diff tool
+  // 5. Workspace diff tool (staged + unstaged + untracked + unborn HEAD)
+  const unbornDir = join(tempRoot, 'unborn-repo');
+  mkdirSync(unbornDir, { recursive: true });
+  spawnSync('git', ['init'], { cwd: unbornDir, windowsHide: true });
+  writeFileSync(join(unbornDir, 'first.txt'), 'hello\n', 'utf8');
+  spawnSync('git', ['add', 'first.txt'], { cwd: unbornDir, windowsHide: true });
+  const unbornDiff = inspectWorkspaceDiff({ cwd: unbornDir });
+  assert.equal(unbornDiff.ok, true);
+  assert.ok(unbornDiff.stat.includes('first.txt'), 'Unborn repo staged file must appear in stat');
+  assert.ok(unbornDiff.diff.includes('+hello'));
+
   const gitDir = join(tempRoot, 'repo');
   mkdirSync(gitDir, { recursive: true });
   spawnSync('git', ['init'], { cwd: gitDir, windowsHide: true });
@@ -147,20 +208,38 @@ try {
   spawnSync('git', ['add', 'demo.txt'], { cwd: gitDir, windowsHide: true });
   spawnSync('git', ['commit', '-m', 'init'], { cwd: gitDir, windowsHide: true });
   writeFileSync(join(gitDir, 'demo.txt'), 'line1\nline2\n', 'utf8');
+  writeFileSync(join(gitDir, 'staged.txt'), 'staged-val\n', 'utf8');
+  spawnSync('git', ['add', 'staged.txt'], { cwd: gitDir, windowsHide: true });
+  writeFileSync(join(gitDir, 'brandnew.txt'), 'new\n', 'utf8');
   const diffRes = inspectWorkspaceDiff({ cwd: gitDir });
   assert.equal(diffRes.ok, true);
   assert.equal(diffRes.clean, false);
-  assert.ok(diffRes.diff.includes('+line2'));
+  assert.ok(diffRes.stat.includes('staged.txt') && diffRes.stat.includes('demo.txt'), 'stat must include both staged and unstaged changes');
+  assert.deepEqual(diffRes.untrackedFiles, ['brandnew.txt']);
+  assert.ok(diffRes.diff.includes('+line2') && diffRes.diff.includes('+staged-val'));
 
-  // 5. Monitor UI <script> syntax + Security boundaries + Stats Reset API
+  // 6. Runner strict validation (reject unknown engine & permission typos)
+  const runner = createCliBridgeRunner({ dataDir });
+  const badEng = await runner.runTask({ engine: 'deepseek-typo', prompt: 'hi', cwd: gitDir });
+  assert.equal(badEng.ok, false);
+  assert.equal(badEng.code, 'unsupported-engine');
+  const badPerm = await runner.runTask({ engine: 'dsh', permission: 'sudo-all', prompt: 'hi', cwd: gitDir });
+  assert.equal(badPerm.ok, false);
+  assert.equal(badPerm.code, 'invalid-permission');
+  runner.shutdown();
+
+  // 7. Monitor UI <script> syntax + iframe-safe UI + Security + API boundaries
   const mon = await startMonitorServer({ port: 0, token: '', dataDir });
   try {
     const htmlRes = await rawHttpRequest({ port: mon.port, method: 'GET', path: '/' });
     assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers['cache-control'], 'no-store');
     const scriptMatch = htmlRes.body.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch, 'Monitor HTML must contain inline <script>');
     // Throws SyntaxError immediately if any template-literal backslash or JS syntax breaks!
     new Function(scriptMatch[1]);
+    assert.ok(!/\bconfirm\s*\(/.test(scriptMatch[1]), 'Monitor script must not use window.confirm() (blocked in sandboxed iframes)');
+    assert.ok(scriptMatch[1].includes('execCommand'), 'Monitor script must provide clipboard fallback for sandboxed iframes');
 
     assert.equal((await rawHttpRequest({ port: mon.port, method: 'GET', path: '/api/status' })).status, 401);
     assert.equal((await rawHttpRequest({
@@ -178,27 +257,101 @@ try {
       port: mon.port, method: 'GET', path: '/api/status', headers: { 'x-sidecar-token': mon.token }
     });
     assert.equal(statusOk.status, 200);
+    assert.equal(statusOk.headers['cache-control'], 'no-store');
     const parsedStatus = JSON.parse(statusOk.body);
     assert.ok(parsedStatus.stats && parsedStatus.stats.today && parsedStatus.stats.allTime);
+
+    // POST /api/run with empty cwd & no saved lastWorkspaces must reject with 400 (never silently run in sidecars/monitor!)
+    const noCwdRes = await rawHttpRequest({
+      port: mon.port, method: 'POST', path: '/api/run',
+      headers: { 'x-sidecar-token': mon.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine: 'dsh', prompt: '你好世界中文测试' })
+    });
+    assert.equal(noCwdRes.status, 400);
+    assert.equal(JSON.parse(noCwdRes.body).code, 'invalid-cwd');
+
+    // POST /api/stats/reset works cleanly
+    const resetRes = await rawHttpRequest({
+      port: mon.port, method: 'POST', path: '/api/stats/reset',
+      headers: { 'x-sidecar-token': mon.token, 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    assert.equal(resetRes.status, 200);
+    assert.equal(JSON.parse(resetRes.body).ok, true);
   } finally {
     await mon.close();
   }
 
-  // 6. MCP server handlers (cli_workspace_diff + resources/list + prompts/list)
+  // 8. MCP server handlers (cli_workspace_diff + non-DSH defaultEngine switch)
   const mcp = createBridgeMcpServer({ dataDir });
   const mcpDiff = await mcp.handleToolCall('cli_workspace_diff', { cwd: gitDir });
   assert.equal(mcpDiff.isError, false);
   assert.ok(JSON.parse(mcpDiff.content[0].text).diff.includes('+line2'));
+
+  const mcpSwitch = await mcp.handleToolCall('cli_sync_dsh_config', { defaultEngine: 'codex' });
+  assert.equal(mcpSwitch.isError, false);
+  const switchBody = JSON.parse(mcpSwitch.content[0].text);
+  assert.equal(switchBody.settings.defaultEngine, 'codex');
+  assert.equal(switchBody.dshSync, undefined, 'Switching defaultEngine alone must not trigger unwanted DSH sync');
   mcp.shutdown();
 
-  // 7. Web MCP launcher dry-run
-  const dry = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs'), '--workspace', gitDir, '--dry-run'], {
+  // 9. Web MCP launcher dry-run (including directory path containing a comma!)
+  const commaDir = join(tempRoot, 'proj, 2026');
+  mkdirSync(commaDir, { recursive: true });
+  const dry = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs'), '--workspace', commaDir, '--dry-run'], {
     encoding: 'utf8',
     windowsHide: true
   });
   assert.equal(dry.status, 0);
+  assert.ok(dry.stdout.includes('proj, 2026'), 'Workspace path containing a comma must be preserved intact');
 
-  console.log('[PASS] agy-cli-bridge self-test suite passed (7/7 suites green)!');
+  // 10. Windows .cmd wrapper direct native .exe & Codex unwrap (zero conhost flash!)
+  const fakeBinDir = join(tempRoot, 'fake-npm');
+  mkdirSync(join(fakeBinDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin'), { recursive: true });
+  writeFileSync(join(fakeBinDir, 'node_modules', '@anthropic-ai', 'claude-code', 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.9.9' }), 'utf8');
+  const fakeClaudeExe = join(fakeBinDir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+  writeFileSync(fakeClaudeExe, 'stub', 'utf8');
+  const fakeClaudeCmd = join(fakeBinDir, 'claude.cmd');
+  writeFileSync(fakeClaudeCmd, '@ECHO off\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n', 'utf8');
+
+  const claudeShim = resolveWindowsCmdShim(fakeClaudeCmd);
+  assert.equal(claudeShim?.kind, 'exe');
+  assert.equal(claudeShim?.target, fakeClaudeExe);
+  assert.equal(readVersionFromPackageJson(fakeClaudeCmd), '2.9.9');
+
+  // Codex .cmd -> codex.js -> native codex.exe direct unwrap
+  const fakeCodexTriple = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+  const fakeCodexPkg = process.arch === 'arm64' ? 'codex-win32-arm64' : 'codex-win32-x64';
+  const fakeCodexJs = join(fakeBinDir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+  const fakeCodexNativeExe = join(fakeBinDir, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', fakeCodexPkg, 'vendor', fakeCodexTriple, 'bin', 'codex.exe');
+  mkdirSync(dirname(fakeCodexJs), { recursive: true });
+  mkdirSync(dirname(fakeCodexNativeExe), { recursive: true });
+  writeFileSync(join(fakeBinDir, 'node_modules', '@openai', 'codex', 'package.json'), JSON.stringify({ name: '@openai/codex', version: '0.999.0' }), 'utf8');
+  writeFileSync(fakeCodexJs, '// stub', 'utf8');
+  writeFileSync(fakeCodexNativeExe, 'stub', 'utf8');
+  const fakeCodexCmd = join(fakeBinDir, 'codex.cmd');
+  writeFileSync(join(fakeBinDir, 'node.exe'), 'stub', 'utf8');
+  writeFileSync(fakeCodexCmd, '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe")\r\n"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n', 'utf8');
+
+  if (process.platform === 'win32') {
+    const codexSpec = buildSpawnSpec(fakeCodexCmd, ['--version']);
+    assert.equal(codexSpec.command, fakeCodexNativeExe, 'Codex must unwrap directly to native codex.exe to prevent conhost.exe flash');
+    assert.equal(codexSpec.extraEnv?.CODEX_MANAGED_BY_NPM, '1');
+    assert.equal(readVersionFromPackageJson(fakeCodexCmd), '0.999.0');
+    assert.equal(findBinaryOnPath('claude', fakeBinDir), fakeClaudeCmd);
+  }
+
+  const cmdSpec = buildSpawnSpec('C:\\fake\\dsh.cmd', ['--profile', 'headless']);
+  assert.equal(cmdSpec.useShell, false);
+
+  // 11. Zero-subprocess detectAllEngines performance (< 500ms, zero child processes)
+  const t0 = Date.now();
+  const detected = detectAllEngines({ force: false });
+  const elapsed = Date.now() - t0;
+  assert.ok(detected && detected.dsh && detected.codex);
+  assert.ok(elapsed < 500, `detectAllEngines() should be pure in-process (<500ms), took ${elapsed}ms`);
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (11/11 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

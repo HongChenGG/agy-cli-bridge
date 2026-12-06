@@ -1,11 +1,11 @@
 {
   "name": "agy-cli-bridge",
   "displayName": "CLI 引擎桥 (DSH / Pi / Codex / Claude / Gemini)",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "将本机官方满血编程 CLI（DeepSeek Harness dsh / Pi / Codex / Claude Code / OpenCode / Gemini CLI）无缝接入 Antigravity 与网页版大模型：主模型负责架构分析与 Diff 验收，原生 CLI 负责高速长链执行，内置今日/累计 Token 统计看板与实时任务监控面板。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "检查本机可用的 CLI 执行引擎状态（dsh / pi / codex / claude / opencode）",
+    "检查本机可用的 CLI 执行引擎状态（dsh / pi / codex / claude / opencode / gemini）",
     "分析当前项目的核心架构，并把具体编码修改交给 dsh 执行",
     "打开 CLI 引擎桥面板，查看最近的外部执行任务与缓存命中率"
   ]

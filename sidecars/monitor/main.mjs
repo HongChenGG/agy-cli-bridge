@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncDshHeadlessConfig } from '../../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../../lib/runner.mjs';
-import { clearFinishedTasks, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
+import { clearFinishedTasks, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
 
 function findPreloadJs(env = process.env) {
   const candidates = [
@@ -23,20 +23,34 @@ function findPreloadJs(env = process.env) {
 
 function readJsonBody(req, maxBytes = 64 * 1024) {
   return new Promise((resolve, reject) => {
-    let raw = '';
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     req.on('data', chunk => {
-      raw += chunk;
-      if (raw.length > maxBytes) {
-        reject(new Error('Request body too large'));
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        fail(new Error('Request body too large'));
         req.destroy();
+        return;
       }
+      chunks.push(buf);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw.trim()) { resolve({}); return; }
       try { resolve(JSON.parse(raw)); }
       catch { reject(new Error('Invalid JSON body')); }
     });
-    req.on('error', reject);
+    req.on('error', err => fail(err));
   });
 }
 
@@ -46,7 +60,7 @@ function renderHtml() {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>CLI 引擎桥 · DSH / Codex / Claude</title>
+<title>CLI 引擎桥 · 多引擎实时监控与 Token 看板</title>
 <script src="/preload.js"></script>
 <style>
   :root {
@@ -242,6 +256,7 @@ function renderHtml() {
   }
   .mini-btn:hover { color: var(--text); border-color: var(--border-strong); }
   .mini-btn.on { background: rgba(56, 232, 255, 0.14); color: #dffaff; border-color: rgba(56, 232, 255, 0.36); }
+  .mini-btn.danger { background: rgba(251, 113, 133, 0.2); color: #fecdd3; border-color: rgba(251, 113, 133, 0.55); }
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -959,6 +974,10 @@ function renderHtml() {
   let lastStatsSig = '';
   let lastTasksSig = '';
   let lastActiveCount = -1;
+  let pollInFlight = false;
+  let submittingRun = false;
+  let resetConfirmTimer = null;
+  let resetConfirmArmed = false;
 
   const ENGINE_COLORS = { dsh: '#38e8ff', pi: '#f472b6', codex: '#34d399', claude: '#fb923c', opencode: '#a78bfa', gemini: '#60a5fa' };
   const WEB_AI_PROMPT = [
@@ -1020,12 +1039,43 @@ function renderHtml() {
     toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
   }
 
+  async function copyText(text, okMsg = '已复制') {
+    const payload = String(text ?? '');
+    if (!payload) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(payload);
+        showToast(okMsg);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = payload;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) {
+        showToast(okMsg);
+        return true;
+      }
+    } catch {}
+    showToast('复制失败，请手动选中复制');
+    return false;
+  }
+
   function esc(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function fmtDuration(ms) {
@@ -1196,7 +1246,9 @@ function renderHtml() {
     }
 
     const cwdEl = document.getElementById('c-cwd');
-    if (!cwdEl.value && all[0]?.cwd) cwdEl.value = all[0].cwd;
+    if (cwdEl && !cwdEl.value) {
+      cwdEl.value = all[0]?.cwd || settings.lastWorkspaces?.[0] || '';
+    }
 
     // DSH config banner
     const dsh = engines.dsh;
@@ -1243,7 +1295,7 @@ function renderHtml() {
     lastTasksSig = tasksSig;
 
     if (!list.length) {
-      listEl.innerHTML = '<div class="empty-state"><strong>暂无执行任务</strong>在对话中下达编码任务，或点击右上角「＋ 派发」直接驱动本地满血 CLI（DSH / Pi / Codex / Claude / OpenCode）。</div>';
+      listEl.innerHTML = '<div class="empty-state"><strong>暂无执行任务</strong>在对话中下达编码任务，或点击右上角「＋ 派发」直接驱动本地满血 CLI（DSH / Pi / Codex / Claude / OpenCode / Gemini）。</div>';
       return;
     }
 
@@ -1338,9 +1390,12 @@ function renderHtml() {
     }
   }
 
-  async function poll() {
+  async function poll(force = false) {
+    if (pollInFlight) return;
+    if (!force && document.hidden) return;
+    pollInFlight = true;
     try {
-      const res = await fetch(authUrl('/api/status'), { headers: authHeaders(false) });
+      const res = await fetch(authUrl('/api/status'), { headers: authHeaders(false), cache: 'no-store' });
       const authBanner = document.getElementById('auth-banner');
       if (res.status === 401) {
         if (authBanner) authBanner.hidden = false;
@@ -1350,49 +1405,60 @@ function renderHtml() {
       if (!res.ok) return;
       state = await res.json();
       render(false);
-    } catch {}
+    } catch {} finally {
+      pollInFlight = false;
+    }
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) poll(true);
+  });
 
   document.getElementById('auth-save-btn')?.addEventListener('click', async () => {
     const val = (document.getElementById('auth-token-input')?.value || '').trim();
     if (!val) return;
     token = val;
     try { sessionStorage.setItem('agy_cli_bridge_token', val); } catch {}
-    await poll();
+    await poll(true);
   });
 
   document.getElementById('engine-grid').addEventListener('click', async e => {
     const card = e.target.closest('.eng-card');
     if (!card || card.classList.contains('disabled')) return;
     const eng = card.dataset.eng;
-    const res = await fetch(authUrl('/api/settings'), {
-      method: 'POST',
-      headers: authHeaders(true),
-      body: JSON.stringify({ defaultEngine: eng })
-    });
-    if (res.ok) {
-      showToast('默认执行引擎已切换为 ' + eng.toUpperCase());
-      await poll();
+    try {
+      const res = await fetch(authUrl('/api/settings'), {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ defaultEngine: eng })
+      });
+      if (res.ok) {
+        showToast('默认执行引擎已切换为 ' + eng.toUpperCase());
+        await poll(true);
+      } else {
+        showToast('切换失败 (' + res.status + ')');
+      }
+    } catch {
+      showToast('连接面板服务失败');
     }
   });
 
   async function doSyncDsh() {
-    const res = await fetch(authUrl('/api/sync-dsh'), { method: 'POST', headers: authHeaders(true), body: '{}' });
-    const data = await res.json().catch(() => ({}));
-    if (data.ok) showToast('已从 ' + data.sourceProfile + ' 同步 ' + data.model + ' 到 DSH headless');
-    else showToast(data.error || '同步失败');
-    await poll();
+    try {
+      const res = await fetch(authUrl('/api/sync-dsh'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      if (data.ok) showToast('已从 ' + data.sourceProfile + ' 同步 ' + data.model + ' 到 DSH headless');
+      else showToast(data.error || '同步失败');
+      await poll(true);
+    } catch {
+      showToast('同步请求失败，请检查面板服务');
+    }
   }
   document.getElementById('sync-dsh-btn').addEventListener('click', doSyncDsh);
   document.getElementById('banner-sync-btn').addEventListener('click', doSyncDsh);
 
   document.getElementById('copy-web-prompt-btn')?.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(WEB_AI_PROMPT);
-      showToast('已复制网页版 AI 分工指令，可直接粘贴进 Custom Instructions / Gem');
-    } catch {
-      showToast('复制失败，请检查剪贴板权限');
-    }
+    await copyText(WEB_AI_PROMPT, '已复制网页版 AI 分工指令，可直接粘贴进 Custom Instructions / Gem');
   });
 
   document.getElementById('sound-btn')?.addEventListener('click', () => {
@@ -1402,6 +1468,17 @@ function renderHtml() {
     if (soundEnabled) playChime(true);
     showToast(soundEnabled ? '已开启任务完成提示音' : '已静音提示音');
   });
+
+  function disarmResetBtn() {
+    resetConfirmArmed = false;
+    clearTimeout(resetConfirmTimer);
+    resetConfirmTimer = null;
+    const btn = document.getElementById('reset-stats-btn');
+    if (btn) {
+      btn.textContent = '重置';
+      btn.classList.remove('danger');
+    }
+  }
 
   document.getElementById('stats-card')?.addEventListener('click', async e => {
     const scopeBtn = e.target.closest('[data-scope]');
@@ -1417,21 +1494,46 @@ function renderHtml() {
       render(true);
       return;
     }
-    if (e.target.closest('#reset-stats-btn')) {
-      if (!confirm('确认清零累计 Token 与费用统计账本？')) return;
-      const res = await fetch(authUrl('/api/stats/reset'), { method: 'POST', headers: authHeaders(true), body: '{}' });
-      if (res.ok) {
-        showToast('已重置 Token 统计账本');
-        await poll();
+    const resetBtn = e.target.closest('#reset-stats-btn');
+    if (resetBtn) {
+      // Two-click inline confirmation (works reliably in sandboxed iframes where window.confirm is blocked)
+      if (!resetConfirmArmed) {
+        resetConfirmArmed = true;
+        resetBtn.textContent = '再点清零';
+        resetBtn.classList.add('danger');
+        clearTimeout(resetConfirmTimer);
+        resetConfirmTimer = setTimeout(disarmResetBtn, 4000);
+        showToast('再次点击「再点清零」以重置 Token 累计账本');
+        return;
+      }
+      disarmResetBtn();
+      try {
+        const res = await fetch(authUrl('/api/stats/reset'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+        if (res.ok) {
+          showToast('已重置 Token 统计账本');
+          await poll(true);
+        } else {
+          showToast('重置失败 (' + res.status + ')');
+        }
+      } catch {
+        showToast('重置请求失败，请检查面板服务');
       }
     }
   });
 
   document.getElementById('clear-btn').addEventListener('click', async () => {
-    await fetch(authUrl('/api/clear'), { method: 'POST', headers: authHeaders(true), body: '{}' });
-    expandedId = '';
-    showToast('已清空已完成的历史记录');
-    await poll();
+    try {
+      const res = await fetch(authUrl('/api/clear'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+      if (res.ok) {
+        expandedId = '';
+        showToast('已清空已完成的历史记录');
+        await poll(true);
+      } else {
+        showToast('清空失败 (' + res.status + ')');
+      }
+    } catch {
+      showToast('连接面板服务失败');
+    }
   });
 
   document.getElementById('filter-tabs').addEventListener('click', e => {
@@ -1448,9 +1550,14 @@ function renderHtml() {
       e.stopPropagation();
       const id = stopBtn.dataset.stop;
       stopBtn.disabled = true;
-      await fetch(authUrl('/api/stop'), { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ taskId: id }) });
-      showToast('已发送中止指令');
-      await poll();
+      try {
+        const res = await fetch(authUrl('/api/stop'), { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ taskId: id }) });
+        showToast(res.ok ? '已发送中止指令' : '中止失败 (' + res.status + ')');
+        await poll(true);
+      } catch {
+        showToast('中止请求失败');
+        stopBtn.disabled = false;
+      }
       return;
     }
     const resumeBtn = e.target.closest('[data-resume]');
@@ -1463,6 +1570,10 @@ function renderHtml() {
         composer.hidden = false;
         const cEng = document.getElementById('c-engine');
         if (cEng && target.engine) cEng.value = target.engine;
+        const cPerm = document.getElementById('c-perm');
+        if (cPerm && target.permission) cPerm.value = target.permission;
+        const cModel = document.getElementById('c-model');
+        if (cModel) cModel.value = '';
         const cCwd = document.getElementById('c-cwd');
         if (cCwd && target.cwd) cCwd.value = target.cwd;
         const cRole = document.getElementById('c-role');
@@ -1481,14 +1592,14 @@ function renderHtml() {
       const allTasks = [...(state?.activeTasks || []), ...(state?.recentTasks || [])];
       const target = allTasks.find(t => t.id === tid);
       if (target?.finalText) {
-        try { await navigator.clipboard.writeText(target.finalText); showToast('已复制完整结果'); } catch {}
+        await copyText(target.finalText, '已复制完整结果');
       }
       return;
     }
     const copyEl = e.target.closest('[data-copy]');
     if (copyEl) {
       e.stopPropagation();
-      try { await navigator.clipboard.writeText(copyEl.dataset.copy); showToast('已复制'); } catch {}
+      await copyText(copyEl.dataset.copy, '已复制');
       return;
     }
     const row = e.target.closest('[data-toggle]');
@@ -1509,7 +1620,9 @@ function renderHtml() {
     composer.hidden = true;
     setResumeSession('');
   });
-  document.getElementById('c-submit').addEventListener('click', async () => {
+  const submitBtn = document.getElementById('c-submit');
+  submitBtn.addEventListener('click', async () => {
+    if (submittingRun) return;
     const prompt = document.getElementById('c-prompt').value.trim();
     const cwd = document.getElementById('c-cwd').value.trim();
     const engine = document.getElementById('c-engine').value;
@@ -1517,34 +1630,46 @@ function renderHtml() {
     const role = document.getElementById('c-role').value.trim() || '快速执行任务';
     const model = (document.getElementById('c-model')?.value || '').trim();
     if (!prompt) { showToast('请先输入任务指令'); return; }
-    const res = await fetch(authUrl('/api/run'), {
-      method: 'POST',
-      headers: authHeaders(true),
-      body: JSON.stringify({
-        engine,
-        permission,
-        role,
-        cwd: cwd || undefined,
-        model: model || undefined,
-        sessionId: resumeSessionId || undefined,
-        prompt
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (data.ok) {
-      composer.hidden = true;
-      document.getElementById('c-prompt').value = '';
-      setResumeSession('');
-      expandedId = data.id || '';
-      showToast('已派发至 ' + engine.toUpperCase());
-      await poll();
-    } else {
-      showToast(data.error || '派发失败');
+    if (!cwd) { showToast('请先填写有效的工作目录 (cwd)'); return; }
+    submittingRun = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '派发中...';
+    try {
+      const res = await fetch(authUrl('/api/run'), {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          engine,
+          permission,
+          role,
+          cwd,
+          model: model || undefined,
+          sessionId: resumeSessionId || undefined,
+          prompt
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.ok) {
+        composer.hidden = true;
+        document.getElementById('c-prompt').value = '';
+        setResumeSession('');
+        expandedId = data.id || '';
+        showToast('已派发至 ' + (engine || 'CLI').toUpperCase());
+        await poll(true);
+      } else {
+        showToast(data.error || '派发失败');
+      }
+    } catch {
+      showToast('派发请求失败，请检查面板服务');
+    } finally {
+      submittingRun = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = '立即派发';
     }
   });
 
-  poll();
-  setInterval(poll, 1200);
+  poll(true);
+  setInterval(() => poll(false), 1200);
 })();
 </script>
 </body>
@@ -1647,14 +1772,20 @@ export function startMonitorServer({
     }
 
     if (req.method === 'GET' && url.pathname === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
       res.end(renderHtml());
       return;
     }
 
     if (req.method === 'GET' && url.pathname === '/api/status') {
       const forceProbe = url.searchParams.get('force') === '1';
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
       res.end(JSON.stringify(runner.listStatus({ forceProbe })));
       return;
     }
@@ -1708,11 +1839,18 @@ export function startMonitorServer({
 
     if (req.method === 'POST' && url.pathname === '/api/run') {
       try {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 512 * 1024);
+        const fallbackCwd = readSettings(dataDir).lastWorkspaces?.[0] || '';
+        const targetCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : fallbackCwd;
+        if (!targetCwd) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, code: 'invalid-cwd', error: '请先填写有效的工作目录 (cwd)' }));
+          return;
+        }
         const result = await runner.runTask({
           engine: body.engine,
           prompt: body.prompt,
-          cwd: body.cwd || process.cwd(),
+          cwd: targetCwd,
           role: body.role || '面板快速任务',
           permission: body.permission || 'workspace-write',
           model: body.model || '',

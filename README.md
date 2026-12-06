@@ -1,6 +1,6 @@
 # CLI 引擎桥 (`agy-cli-bridge`)
 
-零外部依赖的 **「主从双引擎」编程协作插件 & 全平台 MCP 桥接器**（`v1.1.0`）。
+零外部依赖的 **「主从双引擎」编程协作插件 & 全平台 MCP 桥接器**（`v1.1.1`）。
 
 核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的官方满血编程 CLI 执行**——既保住架构上限，又把主模型额度消耗压降 **80%～95%**。
 
@@ -135,7 +135,7 @@ bash ./install.sh
   ```bash
   node scripts/self-test.mjs
   ```
-  看到 `[PASS] agy-cli-bridge self-test suite passed (7/7 suites green)!` 即表示前后端语法、安全鉴权、Token 统计账本与 6 大引擎适配全部正常。
+  看到 `[PASS] agy-cli-bridge self-test suite passed (11/11 suites green, ...)!` 即表示前后端语法、安全鉴权、Token 统计账本、零黑框闪屏直连、Git 验收与 6 大引擎适配全部正常。
 
 ---
 

@@ -42,9 +42,9 @@ foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode", "gemini")) {
 }
 
 # 4. 如果本机已有 dsh desktop/web 配置，自动为 headless 同步路由（不碰密钥明文）
-$syncScript = Join-Path $targetDir "lib\adapters.mjs"
-$syncUri = ([System.Uri]$syncScript).AbsoluteUri
-$syncOut = node --input-type=module -e "import { inspectDshConfig, syncDshHeadlessConfig } from '$syncUri'; const info = inspectDshConfig(); if (!info.headlessConfigured && info.syncSource) { console.log(JSON.stringify(syncDshHeadlessConfig())); } else { console.log(JSON.stringify({ skipped: true, configured: info.headlessConfigured, model: info.activeModel })); }"
+$env:AGY_TARGET_DIR = $targetDir
+$syncOut = node --input-type=module -e "import { join } from 'node:path'; import { pathToFileURL } from 'node:url'; const mod = await import(pathToFileURL(join(process.env.AGY_TARGET_DIR, 'lib', 'adapters.mjs')).href); const info = mod.inspectDshConfig(); if (!info.headlessConfigured && info.syncSource) { console.log(JSON.stringify(mod.syncDshHeadlessConfig())); } else { console.log(JSON.stringify({ skipped: true, configured: info.headlessConfigured, model: info.activeModel })); }"
+Remove-Item Env:AGY_TARGET_DIR -ErrorAction SilentlyContinue
 Write-Host "`n[DSH 配置检查] $syncOut" -ForegroundColor Yellow
 
 Write-Host "`n安装完成！" -ForegroundColor Green

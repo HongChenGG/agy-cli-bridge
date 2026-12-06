@@ -129,6 +129,10 @@ export const TOOLS = [
         clearHistory: {
           type: 'boolean',
           description: 'Optional: clear finished task history from the monitor panel.'
+        },
+        syncDsh: {
+          type: 'boolean',
+          description: 'Optional: force syncing ~/.dsh/profiles/desktop (or web) into headless even when combined with defaultEngine/clearHistory. Defaults to true when no other option is specified.'
         }
       },
       additionalProperties: false
@@ -267,9 +271,12 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir() } = {}) {
       if (args.clearHistory) {
         out.remainingRunning = clearFinishedTasks(dataDir);
       }
-      out.dshSync = syncDshHeadlessConfig();
-      if (!out.dshSync.ok && !args.defaultEngine && !args.clearHistory) {
-        out.ok = false;
+      const shouldSyncDsh = args.syncDsh === true || (args.syncDsh !== false && !args.defaultEngine && !args.clearHistory);
+      if (shouldSyncDsh) {
+        out.dshSync = syncDshHeadlessConfig();
+        if (!out.dshSync.ok) {
+          out.ok = false;
+        }
       }
       return makeToolResult(out, !out.ok);
     }

@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSpawnSpec } from '../lib/adapters.mjs';
+import { buildSpawnSpec, killProcessTree } from '../lib/adapters.mjs';
 import { readSettings, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
@@ -31,8 +31,16 @@ function parseArgs(argv, dataDir) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if ((arg === '--workspace' || arg === '-w') && argv[i + 1]) {
-      for (const piece of String(argv[++i]).split(',')) {
-        if (piece.trim()) workspaces.push(resolve(piece.trim()));
+      const rawVal = String(argv[++i]).trim();
+      if (rawVal) {
+        const directPath = resolve(rawVal);
+        if (existsSync(directPath)) {
+          workspaces.push(directPath);
+        } else {
+          for (const piece of rawVal.split(',')) {
+            if (piece.trim()) workspaces.push(resolve(piece.trim()));
+          }
+        }
       }
     } else if (arg === '--port' && argv[i + 1]) {
       proxyPort = Number(argv[++i]) || 3006;
@@ -88,7 +96,8 @@ function findNpxBinary() {
 function openUrlInBrowser(url) {
   try {
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      const safeUrl = String(url).replace(/&/g, '^&');
+      spawn('cmd.exe', ['/d', '/c', 'start', '', safeUrl], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     } else if (process.platform === 'darwin') {
       spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
     } else {
@@ -167,22 +176,30 @@ async function main() {
     stdio: 'inherit'
   });
 
-  const cleanup = async () => {
-    try { child.kill('SIGTERM'); } catch {}
+  let exiting = false;
+  const cleanup = async (code = 0) => {
+    if (exiting) return;
+    exiting = true;
+    try {
+      if (child.pid) killProcessTree(child.pid);
+      else child.kill('SIGTERM');
+    } catch {}
     if (monitor) {
       try { await monitor.close(); } catch {}
     }
-    process.exit(0);
+    process.exit(code);
   };
 
-  process.once('SIGINT', () => { void cleanup(); });
-  process.once('SIGTERM', () => { void cleanup(); });
+  process.once('SIGINT', () => { void cleanup(0); });
+  process.once('SIGTERM', () => { void cleanup(0); });
 
-  child.on('exit', async code => {
-    if (monitor) {
-      try { await monitor.close(); } catch {}
-    }
-    process.exit(code ?? 0);
+  child.once('error', err => {
+    process.stderr.write(`[代理启动失败] 无法拉起 ${npxBin}: ${err?.message || err}\n`);
+    void cleanup(1);
+  });
+
+  child.once('exit', code => {
+    void cleanup(code ?? 0);
   });
 }
 
