@@ -4,7 +4,7 @@ set -euo pipefail
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_DIR="${HOME}/.gemini/config/plugins/agy-cli-bridge"
 
-echo "=== 安装 AGY 插件：CLI 引擎桥 (agy-cli-bridge) ==="
+echo "=== 安装 Antigravity 插件：驭码 CodePilot (agy-cli-bridge) ==="
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[错误] 未检测到 Node.js，请先安装 Node.js >= 20（建议 >= 22）。"
@@ -37,4 +37,4 @@ done
 AGY_TARGET_DIR="$TARGET_DIR" node --input-type=module -e "import { join } from 'node:path'; import { pathToFileURL } from 'node:url'; const mod = await import(pathToFileURL(join(process.env.AGY_TARGET_DIR, 'lib', 'adapters.mjs')).href); const info = mod.inspectDshConfig(); if (!info.headlessConfigured && info.syncSource) { console.log('[DSH 同步]', JSON.stringify(mod.syncDshHeadlessConfig())); } else { console.log('[DSH 检查]', JSON.stringify({ configured: info.headlessConfigured, model: info.activeModel })); }"
 
 echo ""
-echo "安装完成！重启 Antigravity 后在右侧栏打开「CLI 引擎桥」面板即可使用。"
+echo "安装完成！重启 Antigravity 后在右侧栏打开「驭码」面板即可使用。"

@@ -38,7 +38,7 @@ export const TOOLS = [
   },
   {
     name: 'cli_worker_run',
-    description: 'Delegate a local coding, debugging, refactoring, or testing task to a native coding-agent CLI (defaults to DeepSeek Harness `dsh` in full-power headless JSON mode; also supports `pi`, `codex`, `claude`, `opencode`, and `gemini`). Supports background decoupled execution (waitMs/async/waitOnly), native session resume via sessionId, and live progress telemetry in the CLI 引擎桥 side pane.',
+    description: 'Delegate a local coding, debugging, refactoring, or testing task to a native coding-agent CLI (defaults to DeepSeek Harness `dsh` in full-power headless JSON mode; also supports `pi`, `codex`, `claude`, `opencode`, and `gemini`). Supports background decoupled execution (waitMs/async/waitOnly), native session resume via sessionId, and live progress telemetry in the 驭码 (CodePilot) side pane.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -57,7 +57,7 @@ export const TOOLS = [
         },
         role: {
           type: 'string',
-          description: 'Short 2-8 word task title shown in the CLI 引擎桥 monitor panel.'
+          description: 'Short 2-8 word task title shown in the 驭码 (CodePilot) monitor panel.'
         },
         permission: {
           type: 'string',
@@ -167,9 +167,15 @@ const MAX_MCP_FINAL_TEXT = 48_000;
 const MAX_LIST_PREVIEW_TEXT = 280;
 const MAX_MCP_RECENT_TASKS = 8;
 
-function sendJson(obj) {
+function sendJson(obj, useContentLength = false) {
   try {
-    process.stdout.write(JSON.stringify(obj) + '\n');
+    const body = JSON.stringify(obj);
+    if (useContentLength) {
+      const byteLen = Buffer.byteLength(body, 'utf8');
+      process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${body}`);
+    } else {
+      process.stdout.write(body + '\n');
+    }
   } catch {}
 }
 
@@ -242,7 +248,7 @@ function makeToolResult(payload, isError = false) {
   };
 }
 
-export function createBridgeMcpServer({ dataDir = resolveDataDir() } = {}) {
+export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj => sendJson(obj, false) } = {}) {
   const runner = createCliBridgeRunner({ dataDir });
 
   async function handleToolCall(name, args = {}) {
@@ -306,7 +312,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir() } = {}) {
         ? msg.params.protocolVersion.trim()
         : '2024-11-05';
       if (hasId) {
-        sendJson({
+        send({
           jsonrpc: '2.0',
           id,
           result: {
@@ -320,32 +326,32 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir() } = {}) {
     }
 
     if (method === 'ping') {
-      if (hasId) sendJson({ jsonrpc: '2.0', id, result: {} });
+      if (hasId) send({ jsonrpc: '2.0', id, result: {} });
       return;
     }
 
     if (method === 'tools/list') {
-      if (hasId) sendJson({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+      if (hasId) send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
       return;
     }
 
     if (method === 'resources/list') {
-      if (hasId) sendJson({ jsonrpc: '2.0', id, result: { resources: [] } });
+      if (hasId) send({ jsonrpc: '2.0', id, result: { resources: [] } });
       return;
     }
 
     if (method === 'prompts/list') {
-      if (hasId) sendJson({ jsonrpc: '2.0', id, result: { prompts: [] } });
+      if (hasId) send({ jsonrpc: '2.0', id, result: { prompts: [] } });
       return;
     }
 
     if (method === 'tools/call') {
       try {
         const result = await handleToolCall(msg.params?.name, msg.params?.arguments || {});
-        if (hasId) sendJson({ jsonrpc: '2.0', id, result });
+        if (hasId) send({ jsonrpc: '2.0', id, result });
       } catch (err) {
         if (hasId) {
-          sendJson({
+          send({
             jsonrpc: '2.0',
             id,
             result: makeToolResult({ ok: false, error: err?.message || String(err) }, true)
@@ -356,7 +362,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir() } = {}) {
     }
 
     if (hasId) {
-      sendJson({
+      send({
         jsonrpc: '2.0',
         id,
         error: { code: -32601, message: `Method not found: ${method}` }
@@ -382,25 +388,108 @@ function isMainModule() {
   }
 }
 
+/**
+ * Dual-framing stdio stream parser supporting BOTH:
+ *   1. Newline-delimited JSON (MCP 2025+ standard)
+ *   2. LSP-style `Content-Length: <bytes>\r\n\r\n<payload>` framing (older Claude Desktop / Cursor / MCP Inspector)
+ */
+export function createStdioFrameParser(onMessage, onError) {
+  let rawBuf = Buffer.alloc(0);
+  let detectedContentLengthMode = false;
+  const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
+  function feed(chunk) {
+    const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    rawBuf = rawBuf.length === 0 ? incoming : Buffer.concat([rawBuf, incoming]);
+    if (rawBuf.length > MAX_FRAME_BYTES) {
+      rawBuf = Buffer.alloc(0);
+      onError?.(detectedContentLengthMode);
+      return;
+    }
+
+    while (rawBuf.length > 0) {
+      // Skip leading whitespace / blank CR-LF between frames
+      let start = 0;
+      while (start < rawBuf.length && (rawBuf[start] === 0x20 || rawBuf[start] === 0x09 || rawBuf[start] === 0x0d || rawBuf[start] === 0x0a)) {
+        start++;
+      }
+      if (start > 0) {
+        rawBuf = rawBuf.subarray(start);
+        if (rawBuf.length === 0) break;
+      }
+
+      // Check for Content-Length header
+      const headPreview = rawBuf.subarray(0, Math.min(rawBuf.length, 64)).toString('ascii');
+      if (/^content-length\s*:/i.test(headPreview)) {
+        detectedContentLengthMode = true;
+        let sepIdx = rawBuf.indexOf('\r\n\r\n');
+        let sepLen = 4;
+        if (sepIdx < 0) {
+          sepIdx = rawBuf.indexOf('\n\n');
+          sepLen = 2;
+        }
+        if (sepIdx < 0) break; // Wait for full header
+
+        const headerStr = rawBuf.subarray(0, sepIdx).toString('ascii');
+        const m = headerStr.match(/content-length\s*:\s*(\d+)/i);
+        if (!m) {
+          rawBuf = rawBuf.subarray(sepIdx + sepLen);
+          onError?.(true);
+          continue;
+        }
+        const bodyLen = Number(m[1]);
+        const bodyStart = sepIdx + sepLen;
+        if (rawBuf.length < bodyStart + bodyLen) break; // Wait for full body
+
+        const jsonText = rawBuf.subarray(bodyStart, bodyStart + bodyLen).toString('utf8');
+        rawBuf = rawBuf.subarray(bodyStart + bodyLen);
+        onMessage(jsonText, true);
+        continue;
+      }
+
+      // Otherwise newline-delimited JSON
+      const nlIdx = rawBuf.indexOf(0x0a); // '\n'
+      if (nlIdx < 0) break;
+      const lineText = rawBuf.subarray(0, nlIdx).toString('utf8').trim();
+      rawBuf = rawBuf.subarray(nlIdx + 1);
+      if (lineText) {
+        onMessage(lineText, detectedContentLengthMode);
+      }
+    }
+  }
+
+  function flush() {
+    if (rawBuf.length > 0) {
+      const rem = rawBuf.toString('utf8').trim();
+      rawBuf = Buffer.alloc(0);
+      if (rem && rem.startsWith('{')) {
+        onMessage(rem, detectedContentLengthMode);
+      }
+    }
+  }
+
+  return { feed, flush };
+}
+
 if (isMainModule()) {
-  const server = createBridgeMcpServer({ dataDir: resolveDataDir() });
+  let useContentLengthReply = false;
+  const reply = obj => sendJson(obj, useContentLengthReply);
+  const server = createBridgeMcpServer({ dataDir: resolveDataDir(), send: reply });
   const inFlight = new Set();
-  let buffer = '';
   let closing = false;
 
-  const handleRawLine = raw => {
-    const line = raw.trim();
-    if (!line) return;
+  const handleFrame = (jsonText, isContentLength) => {
+    useContentLengthReply = Boolean(isContentLength);
     let parsed;
     try {
-      parsed = JSON.parse(line);
+      parsed = JSON.parse(jsonText);
     } catch {
-      sendJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
       return;
     }
     const p = server.dispatchMessage(parsed).catch(err => {
       if (Object.hasOwn(parsed, 'id')) {
-        sendJson({ jsonrpc: '2.0', id: parsed.id, error: { code: -32603, message: err?.message || 'Internal error' } });
+        reply({ jsonrpc: '2.0', id: parsed.id, error: { code: -32603, message: err?.message || 'Internal error' } });
       }
     }).finally(() => {
       inFlight.delete(p);
@@ -408,23 +497,20 @@ if (isMainModule()) {
     inFlight.add(p);
   };
 
+  const parser = createStdioFrameParser(handleFrame, isCl => {
+    sendJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, isCl);
+  });
+
   process.stdout.on('error', () => {});
-  process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => {
     if (closing) return;
-    buffer += chunk;
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? '';
-    for (const raw of lines) handleRawLine(raw);
+    parser.feed(chunk);
   });
 
   const gracefulExit = async () => {
     if (closing) return;
     closing = true;
-    if (buffer.trim()) {
-      handleRawLine(buffer);
-      buffer = '';
-    }
+    parser.flush();
     if (inFlight.size > 0) {
       await Promise.race([
         Promise.allSettled([...inFlight]),

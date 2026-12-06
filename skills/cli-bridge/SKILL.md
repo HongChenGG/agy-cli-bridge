@@ -1,9 +1,9 @@
 ---
 name: cli-bridge
-description: Delegate local coding, debugging, refactoring, and test execution to full-power native coding-agent CLIs (DeepSeek Harness `dsh` by default, plus `pi`, `codex`, `claude`, `opencode`, and `gemini`) via the `agy-cli-bridge_bridge` MCP server, with live Token analytics & monitoring in `CLI 引擎桥` and fast `cli_workspace_diff` review.
+description: Delegate local coding, debugging, refactoring, and test execution to full-power native coding-agent CLIs (DeepSeek Harness `dsh` by default, plus `pi`, `codex`, `claude`, `opencode`, and `gemini`) via the `agy-cli-bridge_bridge` MCP server, with live Token analytics & monitoring in `驭码` (CodePilot) and fast `cli_workspace_diff` review.
 ---
 
-# CLI 引擎桥（主模型分析验收 + 原生满血 CLI 执行）
+# 驭码 CodePilot（主脑规划验收 + 本地满血 CLI 执行）
 
 Use this skill to delegate local-codebase execution tasks to the user's installed native coding-agent CLIs through `call_mcp_tool` on server **`agy-cli-bridge_bridge`**.
 
@@ -38,5 +38,5 @@ Use this skill to delegate local-codebase execution tasks to the user's installe
 When dispatching a task via `cli_worker_run`, you may surface a one-click pill so the user can open the right-side live progress panel (steps, cache hit ring, thinking/tool timeline, stop button):
 
 ```markdown
-[CLI 引擎桥](sidecar://agy-cli-bridge/monitor/)
+[驭码](sidecar://agy-cli-bridge/monitor/)
 ```

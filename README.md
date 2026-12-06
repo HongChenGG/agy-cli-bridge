@@ -1,6 +1,6 @@
-# CLI 引擎桥 (`agy-cli-bridge`)
+# 驭码 CodePilot (`agy-cli-bridge`)
 
-零外部依赖的 **「主从双引擎」编程协作插件 & 全平台 MCP 桥接器**（`v1.1.1`）。
+零外部依赖的 **「主脑规划验收 · 本地满血执行」多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.2.0`）。
 
 核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的官方满血编程 CLI 执行**——既保住架构上限，又把主模型额度消耗压降 **80%～95%**。
 
@@ -58,8 +58,8 @@ cd agy-cli-bridge
 bash ./install.sh
 ```
 
-安装完成后重启 Antigravity（或在「插件」页确认 **CLI 引擎桥** 已开启）：
-1. 点击右侧辅助栏 **`+`** 打开 **`CLI 引擎桥`** 面板，即可看到 Token 统计看板、6 大引擎状态与实时任务进度；
+安装完成后重启 Antigravity（或在「插件」页确认 **驭码 CodePilot** 已开启）：
+1. 点击右侧辅助栏 **`+`** 打开 **`驭码`** 面板，即可看到 Token 统计看板、6 大引擎状态与实时任务进度；
 2. 以后直接正常提需求，主模型会自动分析拆解 → 调用 `cli_worker_run` 派给本机默认 CLI（如 `dsh`）干活 → 调用 `cli_workspace_diff` 复核验收。
 
 ---
@@ -135,7 +135,7 @@ bash ./install.sh
   ```bash
   node scripts/self-test.mjs
   ```
-  看到 `[PASS] agy-cli-bridge self-test suite passed (11/11 suites green, ...)!` 即表示前后端语法、安全鉴权、Token 统计账本、零黑框闪屏直连、Git 验收与 6 大引擎适配全部正常。
+  看到 `[PASS] agy-cli-bridge self-test suite passed (14/14 suites green, ...)!` 即表示双协议 MCP 解析、前后端语法、安全鉴权、`.bak` 防丢账本、零黑框闪屏直连、Git 验收与 6 大引擎适配全部正常。
 
 ---
 

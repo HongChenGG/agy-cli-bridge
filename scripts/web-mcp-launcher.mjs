@@ -82,15 +82,24 @@ function parseArgs(argv, dataDir) {
   return { workspaces: validWorkspaces, proxyPort, monitorPort, dryRun, openBrowser };
 }
 
-function findNpxBinary() {
-  if (process.platform === 'win32') {
-    const alongsideNode = join(dirname(process.execPath), 'npx.cmd');
-    if (existsSync(alongsideNode)) return alongsideNode;
-    return 'npx.cmd';
+function findNpxRunner() {
+  const nodeDir = dirname(process.execPath);
+  // Prefer invoking npx-cli.js directly via node.exe to avoid extra cmd.exe wrapper processes on Windows
+  const npxCliCandidates = [
+    join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js'),
+    join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js')
+  ];
+  for (const cliJs of npxCliCandidates) {
+    if (existsSync(cliJs)) {
+      return { command: process.execPath, prefixArgs: [cliJs], directNode: true };
+    }
   }
-  const alongsideNode = join(dirname(process.execPath), 'npx');
-  if (existsSync(alongsideNode)) return alongsideNode;
-  return 'npx';
+  if (process.platform === 'win32') {
+    const alongsideNode = join(nodeDir, 'npx.cmd');
+    return { command: existsSync(alongsideNode) ? alongsideNode : 'npx.cmd', prefixArgs: [], directNode: false };
+  }
+  const alongsideNode = join(nodeDir, 'npx');
+  return { command: existsSync(alongsideNode) ? alongsideNode : 'npx', prefixArgs: [], directNode: false };
 }
 
 function openUrlInBrowser(url) {
@@ -115,13 +124,13 @@ async function main() {
     try { writeSettings({ lastWorkspaces: opts.workspaces }, dataDir); } catch {}
   }
 
-  const npxBin = findNpxBinary();
+  const npx = findNpxRunner();
   const runtimeConfigPath = join(dataDir, 'web-mcp-runtime.json');
   const mcpConfig = {
     mcpServers: {
       filesystem: {
-        command: npxBin,
-        args: ['-y', '@modelcontextprotocol/server-filesystem', ...opts.workspaces]
+        command: npx.command,
+        args: [...npx.prefixArgs, '-y', '@modelcontextprotocol/server-filesystem', ...opts.workspaces]
       },
       'cli-bridge': {
         command: process.execPath,
@@ -136,7 +145,7 @@ async function main() {
   writeFileSync(runtimeConfigPath, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
   process.stdout.write('\n============================================================\n');
-  process.stdout.write('  CLI 引擎桥 · 网页版大模型 MCP 桥接启动器\n');
+  process.stdout.write('  驭码 CodePilot · 网页版大模型 MCP 启动器\n');
   process.stdout.write('============================================================\n');
   process.stdout.write(`[工作区目录] ${opts.workspaces.join(' | ')}\n`);
   process.stdout.write(`[运行时配置] ${runtimeConfigPath}\n`);
@@ -162,16 +171,20 @@ async function main() {
   process.stdout.write('------------------------------------------------------------\n');
 
   const proxyArgs = [
+    ...npx.prefixArgs,
     '-y',
     '@srbhptl39/mcp-superassistant-proxy@latest',
     '--config', runtimeConfigPath,
     '--port', String(opts.proxyPort),
     '--outputTransport', 'sse'
   ];
-  const spec = buildSpawnSpec(npxBin, proxyArgs);
+  const spec = npx.directNode
+    ? { command: npx.command, args: proxyArgs, useShell: false, verbatimArgs: false }
+    : buildSpawnSpec(npx.command, proxyArgs);
   const child = spawn(spec.command, spec.args, {
     cwd: opts.workspaces[0],
     shell: spec.useShell,
+    windowsHide: true,
     windowsVerbatimArguments: Boolean(spec.verbatimArgs),
     stdio: 'inherit'
   });
@@ -194,7 +207,7 @@ async function main() {
   process.once('SIGTERM', () => { void cleanup(0); });
 
   child.once('error', err => {
-    process.stderr.write(`[代理启动失败] 无法拉起 ${npxBin}: ${err?.message || err}\n`);
+    process.stderr.write(`[代理启动失败] 无法拉起 ${npx.command}: ${err?.message || err}\n`);
     void cleanup(1);
   });
 

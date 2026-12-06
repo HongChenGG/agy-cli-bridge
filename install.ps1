@@ -3,7 +3,7 @@
 $srcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $targetDir = Join-Path $env:USERPROFILE ".gemini\config\plugins\agy-cli-bridge"
 
-Write-Host "=== 安装 AGY 插件：CLI 引擎桥 (agy-cli-bridge) ===" -ForegroundColor Cyan
+Write-Host "=== 安装 Antigravity 插件：驭码 CodePilot (agy-cli-bridge) ===" -ForegroundColor Cyan
 
 # 1. 检查 Node.js
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -48,6 +48,6 @@ Remove-Item Env:AGY_TARGET_DIR -ErrorAction SilentlyContinue
 Write-Host "`n[DSH 配置检查] $syncOut" -ForegroundColor Yellow
 
 Write-Host "`n安装完成！" -ForegroundColor Green
-Write-Host "1. 重启 Antigravity（或在设置 -> 插件 中确认启用 'CLI 引擎桥'）。"
-Write-Host "2. 在右侧栏点击 '+' 打开 'CLI 引擎桥' 面板即可实时监控所有本地 CLI 任务。"
+Write-Host "1. 重启 Antigravity（或在设置 -> 插件 中确认启用 '驭码 CodePilot'）。"
+Write-Host "2. 在右侧栏点击 '+' 打开 '驭码' 面板即可实时监控所有本地 CLI 任务与 Token 消耗。"
 Write-Host "3. 如需在浏览器独立打开面板预览，可运行：node `"$targetDir\sidecars\monitor\main.mjs`" --port 3890"

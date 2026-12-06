@@ -26,13 +26,14 @@ import {
 } from '../lib/adapters.mjs';
 import {
   clearFinishedTasks,
+  getStatePaths,
   getTask,
   getUsageStats,
   resetUsageStats,
   upsertTask
 } from '../lib/store.mjs';
 import { createCliBridgeRunner } from '../lib/runner.mjs';
-import { createBridgeMcpServer } from './cli-bridge-mcp.mjs';
+import { createBridgeMcpServer, createStdioFrameParser } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -143,9 +144,10 @@ try {
   applyEngineJsonEvent('gemini', { type: 'tool_use', tool_name: 'write_file', parameters: { file_path: 'a.js' } }, gTask);
   applyEngineJsonEvent('gemini', { type: 'message', role: 'assistant', delta: true, content: 'Hello ' }, gTask);
   applyEngineJsonEvent('gemini', { type: 'message', role: 'assistant', delta: true, content: 'Gemini' }, gTask);
-  applyEngineJsonEvent('gemini', { type: 'result', status: 'success', stats: { input_tokens: 500, output_tokens: 120, cached: 4500, total_cost_usd: 0.002 } }, gTask);
+  applyEngineJsonEvent('gemini', { type: 'result', status: 'success', stats: { input_tokens: 5000, output_tokens: 120, cached: 4500, total_cost_usd: 0.002 } }, gTask);
   assert.equal(gTask.sessionId, 'gem_123');
   assert.equal(gTask.finalText, 'Hello Gemini');
+  assert.equal(gTask.usage.inputTokens, 500, 'Gemini input_tokens includes cached; uncached input must be 5000 - 4500 = 500');
   assert.equal(gTask.usage.cacheHitPercent, 90);
   assert.equal(gTask.usage.costUsd, 0.002);
   assert.deepEqual(gTask.touchedFiles, ['a.js'], 'read_file must NOT pollute touchedFiles');
@@ -351,7 +353,68 @@ try {
   assert.ok(detected && detected.dsh && detected.codex);
   assert.ok(elapsed < 500, `detectAllEngines() should be pure in-process (<500ms), took ${elapsed}ms`);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (11/11 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 12. Dual-framing MCP stdio parser (Content-Length + NDJSON + multi-byte UTF-8 split)
+  const parsedFrames = [];
+  const frameParser = createStdioFrameParser((jsonStr, isCl) => {
+    parsedFrames.push({ obj: JSON.parse(jsonStr), isCl });
+  });
+  const clPayload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', note: '中文测试🚀' });
+  const clBytes = Buffer.from(`Content-Length: ${Buffer.byteLength(clPayload, 'utf8')}\r\n\r\n${clPayload}`, 'utf8');
+  // Feed split right inside a multi-byte UTF-8 character!
+  frameParser.feed(clBytes.subarray(0, clBytes.length - 5));
+  frameParser.feed(clBytes.subarray(clBytes.length - 5));
+  assert.equal(parsedFrames.length, 1);
+  assert.equal(parsedFrames[0].isCl, true);
+  assert.equal(parsedFrames[0].obj.note, '中文测试🚀');
+
+  const ndFrames = [];
+  const ndParser = createStdioFrameParser((jsonStr, isCl) => {
+    ndFrames.push({ obj: JSON.parse(jsonStr), isCl });
+  });
+  ndParser.feed('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\r\n');
+  assert.equal(ndFrames.length, 1);
+  assert.equal(ndFrames[0].isCl, false);
+
+  // 13. Codex inputIncludesCache math + no duplicate item.started + turn.failed + OpenCode error
+  const cxTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
+  applyEngineJsonEvent('codex', { type: 'item.started', item: { type: 'reasoning', text: 'think' } }, cxTask);
+  applyEngineJsonEvent('codex', { type: 'item.completed', item: { type: 'reasoning', text: 'think' } }, cxTask);
+  assert.equal(cxTask.timeline.length, 1, 'Codex reasoning must not duplicate across item.started & item.completed');
+  applyEngineJsonEvent('codex', { type: 'turn.completed', usage: { input_tokens: 10_000, cached_input_tokens: 9_000, output_tokens: 250 } }, cxTask);
+  assert.equal(cxTask.usage.inputTokens, 1_000, 'Codex uncached input must subtract cached_input_tokens');
+  assert.equal(cxTask.usage.cacheHitPercent, 90);
+  applyEngineJsonEvent('codex', { type: 'turn.failed', error: { message: 'quota exceeded' } }, cxTask);
+  assert.equal(cxTask.error, 'quota exceeded');
+
+  const ocTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
+  applyEngineJsonEvent('opencode', { type: 'error', error: { data: { message: 'bad api key' } } }, ocTask);
+  assert.equal(ocTask.error, 'bad api key');
+
+  // 14. Corrupt stats.json / state.json automatic .bak shadow recovery + terminal anti-resurrection
+  const bakDir = join(tempRoot, 'bak-test');
+  upsertTask({
+    id: 'dsh_done_1',
+    engine: 'dsh',
+    status: 'completed',
+    phase: 'completed',
+    step: 5,
+    startedAt: 1000,
+    finishedAt: 2000,
+    usage: { inputTokens: 1000, cacheReadTokens: 9000, outputTokens: 500 },
+    finalText: 'saved'
+  }, bakDir);
+  // Delayed running snapshot with same startedAt must NOT resurrect completed task
+  const resurrected = upsertTask({ id: 'dsh_done_1', engine: 'dsh', status: 'running', startedAt: 1000, step: 4 }, bakDir);
+  assert.equal(resurrected.status, 'completed', 'Completed task must never regress back to running');
+
+  // Corrupt primary stats.json mid-write -> must recover from stats.json.bak!
+  const { statsFile } = getStatePaths(bakDir);
+  writeFileSync(statsFile, '{corrupted-half-json', 'utf8');
+  const recoveredStats = getUsageStats(bakDir);
+  assert.equal(recoveredStats.allTime.tasks, 1, 'stats.json must recover from .bak when primary is corrupted');
+  assert.equal(recoveredStats.allTime.cacheReadTokens, 9000);
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (14/14 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

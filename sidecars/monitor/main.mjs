@@ -60,7 +60,7 @@ function renderHtml() {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>CLI 引擎桥 · 多引擎实时监控与 Token 看板</title>
+<title>驭码 CodePilot · 多引擎实时监控与 Token 看板</title>
 <script src="/preload.js"></script>
 <style>
   :root {
@@ -807,8 +807,8 @@ function renderHtml() {
         </svg>
       </div>
       <div class="brand-text">
-        <h1>CLI 引擎桥 <span id="live-pill" class="live-pill"><span class="pulse-dot"></span><span id="live-text">就绪</span></span></h1>
-        <div class="brand-sub" id="brand-sub">主模型分析验收 · 原生满血 CLI 执行</div>
+        <h1>驭码 <span style="font-weight:500;font-size:11.5px;color:var(--text-dim);">CodePilot</span> <span id="live-pill" class="live-pill"><span class="pulse-dot"></span><span id="live-text">就绪</span></span></h1>
+        <div class="brand-sub" id="brand-sub">主脑规划验收 · 本地满血执行</div>
       </div>
     </div>
     <div class="actions">
@@ -942,7 +942,10 @@ function renderHtml() {
     try {
       const u = new URL(uri);
       let p = decodeURIComponent(u.pathname || '');
-      if (/^\/[a-zA-Z]:\//.test(p)) p = p.slice(1).replace(/\//g, '\\');
+      if (u.hostname) {
+        return '\\\\' + u.hostname + p.replace(/\//g, '\\');
+      }
+      if (/^\/[a-zA-Z]:(\/|$)/.test(p)) p = p.slice(1).replace(/\//g, '\\');
       return p;
     } catch {
       return '';
@@ -1150,7 +1153,7 @@ function renderHtml() {
     if (active.length !== lastActiveCount) {
       lastActiveCount = active.length;
       try {
-        window.sidecar?.ui?.setTabTitle?.(active.length > 0 ? ('CLI 引擎桥 (' + active.length + ')') : null);
+        window.sidecar?.ui?.setTabTitle?.(active.length > 0 ? ('驭码 (' + active.length + ')') : null);
       } catch {}
     }
 
@@ -1237,10 +1240,12 @@ function renderHtml() {
       }).join('');
 
       if (document.activeElement !== cEngine) {
-        cEngine.innerHTML = Object.values(engines)
-          .filter(e => e.installed)
-          .map(e => '<option value="' + esc(e.id) + '"' + (e.id === prevSel ? ' selected' : '') + '>' + esc(e.shortName + ' — ' + (e.model || e.name)) + '</option>')
-          .join('');
+        const installedList = Object.values(engines).filter(e => e.installed);
+        cEngine.innerHTML = installedList.length
+          ? installedList
+              .map(e => '<option value="' + esc(e.id) + '"' + (e.id === prevSel ? ' selected' : '') + '>' + esc(e.shortName + ' — ' + (e.model || e.name)) + '</option>')
+              .join('')
+          : '<option value="" disabled selected>未检测到已安装的本地编程 CLI</option>';
       }
       lastEnginesSig = enginesSig;
     }
@@ -1283,8 +1288,10 @@ function renderHtml() {
         t.usage?.cacheHitPercent || 0,
         t.usage?.contextTokens || t.usage?.totalTokens || 0,
         t.usage?.outputTokens || 0,
+        t.touchedFiles?.length || 0,
         expandedId === t.id ? (t.timeline?.length || 0) : 0,
         expandedId === t.id ? (t.timeline?.[t.timeline.length - 1]?.at || 0) : 0,
+        expandedId === t.id ? (t.timeline?.[t.timeline.length - 1]?.text || '') : '',
         expandedId === t.id ? (t.finalText?.length || 0) : 0,
         t.error || ''
       ])
@@ -1629,6 +1636,7 @@ function renderHtml() {
     const permission = document.getElementById('c-perm').value;
     const role = document.getElementById('c-role').value.trim() || '快速执行任务';
     const model = (document.getElementById('c-model')?.value || '').trim();
+    if (!engine) { showToast('未检测到可用 CLI 引擎，请先安装 dsh / codex / claude 等'); return; }
     if (!prompt) { showToast('请先输入任务指令'); return; }
     if (!cwd) { showToast('请先填写有效的工作目录 (cwd)'); return; }
     submittingRun = true;
@@ -1908,7 +1916,7 @@ if (isMainModule()) {
   if (targetPort > 0) {
     const started = await startMonitorServer({ port: targetPort });
     if (cliPort > 0 || started.standaloneMode) {
-      process.stdout.write(`CLI 引擎桥面板已启动: http://127.0.0.1:${started.port}/?token=${started.token}\n`);
+      process.stdout.write(`驭码 CodePilot 面板已启动: http://127.0.0.1:${started.port}/?token=${started.token}\n`);
     }
     const stop = async () => {
       await started.close();
