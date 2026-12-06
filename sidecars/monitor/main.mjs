@@ -41,7 +41,7 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
 }
 
 function renderHtml() {
-  return `<!DOCTYPE html>
+  return String.raw`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
@@ -1201,17 +1201,20 @@ function isAllowedHost(req) {
 }
 
 function isAllowedOrigin(req) {
-  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
-  if (secFetchSite === 'cross-site') return false;
   const rawOrigin = String(req.headers.origin || '').trim();
-  if (!rawOrigin || rawOrigin === 'null') return true;
-  if (rawOrigin.startsWith('vscode-webview://') || rawOrigin.startsWith('file://')) return true;
-  try {
-    const u = new URL(rawOrigin);
-    return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
-  } catch {
+  if (rawOrigin && rawOrigin !== 'null' && !rawOrigin.startsWith('vscode-webview://') && !rawOrigin.startsWith('file://')) {
+    try {
+      const u = new URL(rawOrigin);
+      if (!LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return false;
+    } catch {
+      return false;
+    }
+  }
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site' && !req.headers['x-sidecar-token']) {
     return false;
   }
+  return true;
 }
 
 export function startMonitorServer({

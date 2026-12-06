@@ -291,6 +291,16 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir() } = {}) {
       return;
     }
 
+    if (method === 'resources/list') {
+      if (hasId) sendJson({ jsonrpc: '2.0', id, result: { resources: [] } });
+      return;
+    }
+
+    if (method === 'prompts/list') {
+      if (hasId) sendJson({ jsonrpc: '2.0', id, result: { prompts: [] } });
+      return;
+    }
+
     if (method === 'tools/call') {
       try {
         const result = await handleToolCall(msg.params?.name, msg.params?.arguments || {});
