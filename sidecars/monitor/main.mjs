@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncDshHeadlessConfig } from '../../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../../lib/runner.mjs';
-import { clearFinishedTasks, resolveDataDir, writeSettings } from '../../lib/store.mjs';
+import { clearFinishedTasks, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
 
 function findPreloadJs(env = process.env) {
   const candidates = [
@@ -64,6 +64,7 @@ function renderHtml() {
     --codex: #34d399;
     --claude: #fb923c;
     --opencode: #a78bfa;
+    --gemini: #60a5fa;
     --ok: #34d399;
     --err: #fb7185;
     --warn: #fbbf24;
@@ -198,6 +199,130 @@ function renderHtml() {
   }
   .icon-btn.primary:hover {
     background: linear-gradient(135deg, rgba(56, 232, 255, 0.3), rgba(108, 139, 255, 0.32));
+  }
+
+  /* Token & Cost Analytics Panel */
+  .stats-card {
+    padding: 9px 11px;
+    border-radius: var(--radius);
+    background: linear-gradient(155deg, rgba(18, 24, 38, 0.9), rgba(12, 16, 26, 0.88));
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .stats-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .stats-title {
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--text-dim);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .stats-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .mini-btn {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-muted);
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .mini-btn:hover { color: var(--text); border-color: var(--border-strong); }
+  .mini-btn.on { background: rgba(56, 232, 255, 0.14); color: #dffaff; border-color: rgba(56, 232, 255, 0.36); }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+  .stat-tile {
+    padding: 7px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+    min-width: 0;
+  }
+  .stat-k { font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+  .stat-v {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .stat-s {
+    font-size: 9.5px;
+    color: var(--text-muted);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .eng-breakdown {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .eng-breakdown[hidden] { display: none; }
+  .eb-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10.5px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .eb-left { display: flex; align-items: center; gap: 5px; min-width: 72px; font-weight: 600; }
+  .eb-right { color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; }
+  .resume-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    background: rgba(56, 232, 255, 0.1);
+    border: 1px solid rgba(56, 232, 255, 0.3);
+    color: #ccf7ff;
+    font-size: 11px;
+  }
+  .resume-pill[hidden] { display: none; }
+  .resume-btn {
+    padding: 3px 7px;
+    border-radius: 6px;
+    border: 1px solid rgba(56, 232, 255, 0.35);
+    background: rgba(56, 232, 255, 0.1);
+    color: #aef4ff;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .resume-btn:hover { background: rgba(56, 232, 255, 0.22); }
+  .final-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    margin-bottom: -4px;
   }
 
   /* Engine Strip */
@@ -672,11 +797,32 @@ function renderHtml() {
       </div>
     </div>
     <div class="actions">
-      <button class="icon-btn primary" id="toggle-compose-btn" title="快速发起测试任务">＋ 派发</button>
+      <button class="icon-btn primary" id="toggle-compose-btn" title="快速发起任务">＋ 派发</button>
+      <button class="icon-btn" id="copy-web-prompt-btn" title="复制给网页版 Gemini / ChatGPT 的最佳分工指令">📋 指令</button>
+      <button class="icon-btn" id="sound-btn" title="后台任务完成时播放轻提示音">🔔</button>
       <button class="icon-btn" id="sync-dsh-btn" title="同步 DSH 桌面配置到 headless">↻ 同步</button>
-      <button class="icon-btn" id="clear-btn" title="清空已完成的历史记录">清空</button>
+      <button class="icon-btn" id="clear-btn" title="清空已完成的历史记录（不清除累计 Token 统计）">清空</button>
     </div>
   </header>
+
+  <section class="stats-card" id="stats-card">
+    <div class="stats-head">
+      <div class="stats-title">📊 Token 与缓存统计 <span class="count-badge" id="stats-date-tag">今日</span></div>
+      <div class="stats-controls">
+        <button class="mini-btn on" data-scope="today">今日</button>
+        <button class="mini-btn" data-scope="allTime">累计</button>
+        <button class="mini-btn" id="toggle-eb-btn">分引擎</button>
+        <button class="mini-btn" id="reset-stats-btn" title="重置累计统计账本">重置</button>
+      </div>
+    </div>
+    <div class="stats-grid" id="stats-grid">
+      <div class="stat-tile"><div class="stat-k">任务 / 步数</div><div class="stat-v">0 次 · 0 步</div><div class="stat-s">等待统计</div></div>
+      <div class="stat-tile"><div class="stat-k">新增输入 / 输出</div><div class="stat-v">0 / 0</div><div class="stat-s">实际计费 Token</div></div>
+      <div class="stat-tile"><div class="stat-k">缓存命中读取</div><div class="stat-v" style="color:var(--dsh)">0</div><div class="stat-s">命中率 0%</div></div>
+      <div class="stat-tile"><div class="stat-k">估算费用 (参考)</div><div class="stat-v">$0.000</div><div class="stat-s">≈ ¥0.00</div></div>
+    </div>
+    <div class="eng-breakdown" id="eng-breakdown" hidden></div>
+  </section>
 
   <section class="engine-grid" id="engine-grid"></section>
 
@@ -694,6 +840,10 @@ function renderHtml() {
   </div>
 
   <section class="composer" id="composer" hidden>
+    <div class="resume-pill" id="c-resume-bar" hidden>
+      <span id="c-resume-text">续接会话: -</span>
+      <button class="mini-btn" id="c-resume-clear">取消续接</button>
+    </div>
     <div class="composer-row">
       <div class="field">
         <label>执行引擎</label>
@@ -714,9 +864,13 @@ function renderHtml() {
         <input id="c-role" placeholder="例如：DSH 连通性测试" value="快速执行任务" />
       </div>
       <div class="field">
-        <label>工作目录 (cwd)</label>
-        <input id="c-cwd" placeholder="项目绝对路径" />
+        <label>模型覆盖 (可选)</label>
+        <input id="c-model" placeholder="留空使用默认，如 deepseek-v4.1-flash" />
       </div>
+    </div>
+    <div class="field">
+      <label>工作目录 (cwd)</label>
+      <input id="c-cwd" placeholder="项目绝对路径" />
     </div>
     <div class="field">
       <label>任务指令 (Prompt)</label>
@@ -792,13 +946,71 @@ function renderHtml() {
 
   let state = null;
   let filter = 'all';
+  let statsScope = 'today';
+  let showBreakdown = false;
+  let resumeSessionId = '';
+  let soundEnabled = (() => {
+    try { return localStorage.getItem('agy_cli_bridge_sound') !== '0'; } catch { return true; }
+  })();
+  let prevRunningIds = new Set();
   let expandedId = '';
   let toastTimer = null;
   let lastEnginesSig = '';
+  let lastStatsSig = '';
   let lastTasksSig = '';
   let lastActiveCount = -1;
 
-  const ENGINE_COLORS = { dsh: '#38e8ff', pi: '#f472b6', codex: '#34d399', claude: '#fb923c', opencode: '#a78bfa' };
+  const ENGINE_COLORS = { dsh: '#38e8ff', pi: '#f472b6', codex: '#34d399', claude: '#fb923c', opencode: '#a78bfa', gemini: '#60a5fa' };
+  const WEB_AI_PROMPT = [
+    '你是总架构师与代码验收官。接到编码任务时请严格按以下分工协作：',
+    '1. 先用 filesystem 只读查看关键目录和核心代码，制定清晰的修改方案；',
+    '2. 所有多文件编码、重构、ESLint 检查、单测编写与排错闭环，一律调用 cli-bridge 的 cli_worker_run 派发给本地 dsh 引擎执行（务必传入绝对路径 cwd；若返回 stillRunning: true，继续调 cli_worker_run({ taskId, waitOnly: true }) 等待收尾），不要在网页端逐行输出长文件；',
+    '3. 本地引擎完成后，优先调用 cli_workspace_diff({ cwd }) 秒级查看完整 git diff 进行严格代码验收；如需返工，传回原 sessionId 让原引擎带上下文修复。'
+  ].join('\n');
+
+  function playChime(ok = true) {
+    if (!soundEnabled) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ac = new AC();
+      const notes = ok ? [587.33, 880] : [440, 311.13];
+      notes.forEach((freq, idx) => {
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const t0 = ac.currentTime + idx * 0.11;
+        gain.gain.setValueAtTime(0.001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.08, t0 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.24);
+      });
+      setTimeout(() => ac.close().catch(() => {}), 600);
+    } catch {}
+  }
+
+  function syncSoundBtn() {
+    const b = document.getElementById('sound-btn');
+    if (b) {
+      b.textContent = soundEnabled ? '🔔' : '🔇';
+      b.title = soundEnabled ? '后台任务完成提示音：已开启（点击静音）' : '后台任务完成提示音：已静音（点击开启）';
+    }
+  }
+  syncSoundBtn();
+
+  function setResumeSession(sid, label = '') {
+    resumeSessionId = String(sid || '').trim();
+    const bar = document.getElementById('c-resume-bar');
+    const txt = document.getElementById('c-resume-text');
+    if (bar && txt) {
+      bar.hidden = !resumeSessionId;
+      txt.textContent = resumeSessionId ? ('续接会话: ' + resumeSessionId.slice(0, 28) + (label ? (' · ' + label) : '')) : '';
+    }
+  }
 
   function showToast(msg) {
     const el = document.getElementById('toast');
@@ -890,6 +1102,69 @@ function renderHtml() {
       try {
         window.sidecar?.ui?.setTabTitle?.(active.length > 0 ? ('CLI 引擎桥 (' + active.length + ')') : null);
       } catch {}
+    }
+
+    // Detect running -> terminal transition for gentle completion chime
+    const curRunningIds = new Set(active.map(t => t.id));
+    if (prevRunningIds.size > 0) {
+      for (const oldId of prevRunningIds) {
+        if (!curRunningIds.has(oldId)) {
+          const finished = recent.find(t => t.id === oldId);
+          if (finished) playChime(finished.status === 'completed');
+          break;
+        }
+      }
+    }
+    prevRunningIds = curRunningIds;
+
+    // Token & Cost Analytics Card
+    const stats = state.stats || {};
+    const bucket = (statsScope === 'allTime' ? stats.allTime : stats.today) || {};
+    const statsSig = JSON.stringify({ scope: statsScope, eb: showBreakdown, bucket, byEngine: stats.byEngine || {} });
+    if (forceDom || statsSig !== lastStatsSig) {
+      const dateTag = document.getElementById('stats-date-tag');
+      if (dateTag) dateTag.textContent = statsScope === 'allTime' ? '历史累计' : ('今日 ' + (stats.todayKey || ''));
+      const usd = Number(bucket.estimatedCostUsd || 0);
+      const cny = usd * 7.25;
+      const savPct = Number(bucket.cacheSavingsPercent || 0);
+      const statsGrid = document.getElementById('stats-grid');
+      if (statsGrid) {
+        statsGrid.innerHTML =
+          '<div class="stat-tile" title="成功 ' + (bucket.completed || 0) + ' / 失败 ' + (bucket.failed || 0) + ' / 停止 ' + (bucket.stopped || 0) + '">'
+          + '<div class="stat-k">任务 / 步数</div>'
+          + '<div class="stat-v">' + (bucket.tasks || 0) + ' 次 · ' + (bucket.steps || 0) + ' 步</div>'
+          + '<div class="stat-s">耗时 ' + fmtDuration(bucket.durationMs || 0) + '</div></div>'
+          + '<div class="stat-tile" title="新增输入 ' + (bucket.inputTokens || 0) + ' · 累计输出 ' + (bucket.outputTokens || 0) + '">'
+          + '<div class="stat-k">新增输入 / 输出</div>'
+          + '<div class="stat-v">' + fmtNum(bucket.inputTokens || 0) + ' / ' + fmtNum(bucket.outputTokens || 0) + '</div>'
+          + '<div class="stat-s">总消耗 ' + fmtNum((bucket.inputTokens || 0) + (bucket.outputTokens || 0)) + ' 净 Token</div></div>'
+          + '<div class="stat-tile" title="累计缓存命中读取 ' + (bucket.cacheReadTokens || 0) + ' Token">'
+          + '<div class="stat-k">缓存命中读取</div>'
+          + '<div class="stat-v" style="color:var(--dsh)">' + fmtNum(bucket.cacheReadTokens || 0) + '</div>'
+          + '<div class="stat-s">综合命中 ' + (bucket.cacheHitPercent || 0) + '%</div></div>'
+          + '<div class="stat-tile" title="按官方 API 参考单价估算，未计入平台折扣">'
+          + '<div class="stat-k">参考估算费用</div>'
+          + '<div class="stat-v">$' + (usd < 0.01 ? usd.toFixed(4) : usd.toFixed(3)) + '</div>'
+          + '<div class="stat-s">≈ ¥' + cny.toFixed(2) + (savPct > 1 ? (' · 缓存省 ' + savPct + '%') : '') + '</div></div>';
+      }
+      const ebEl = document.getElementById('eng-breakdown');
+      if (ebEl) {
+        ebEl.hidden = !showBreakdown;
+        if (showBreakdown) {
+          const rows = Object.entries(stats.byEngine || {})
+            .filter(([, b]) => (b?.tasks || 0) > 0)
+            .sort((a, b) => ((b[1].inputTokens + b[1].cacheReadTokens + b[1].outputTokens) - (a[1].inputTokens + a[1].cacheReadTokens + a[1].outputTokens)));
+          ebEl.innerHTML = rows.length
+            ? rows.map(([engId, b]) => {
+              const col = ENGINE_COLORS[engId] || '#38e8ff';
+              const eUsd = Number(b.estimatedCostUsd || 0);
+              return '<div class="eb-row"><span class="eb-left"><span class="eng-dot" style="background:' + col + '"></span>' + esc(engId.toUpperCase()) + ' (' + b.tasks + '次)</span>'
+                + '<span class="eb-right">入 ' + fmtNum(b.inputTokens) + ' · 缓存 ' + fmtNum(b.cacheReadTokens) + ' (' + (b.cacheHitPercent || 0) + '%) · 出 ' + fmtNum(b.outputTokens) + ' · ~$' + eUsd.toFixed(3) + '</span></div>';
+            }).join('')
+            : '<div class="eb-row"><span class="eb-right">暂无分引擎记录</span></div>';
+        }
+      }
+      lastStatsSig = statsSig;
     }
 
     // Engines strip (only re-render when engine metadata or defaultEngine changes)
@@ -1026,7 +1301,7 @@ function renderHtml() {
           + filesHtml
           + '<div class="timeline">' + tlHtml + '</div>'
           + (t.error ? '<div class="err-box">' + esc(t.error) + '</div>' : '')
-          + (t.finalText ? '<div class="final-box">' + esc(t.finalText) + '</div>' : '')
+          + (t.finalText ? '<div class="final-head"><span>最终输出</span><button class="mini-btn" data-copy-final="' + esc(t.id) + '">复制结果</button></div><div class="final-box">' + esc(t.finalText) + '</div>' : '')
           + '</div>';
       }
 
@@ -1041,6 +1316,7 @@ function renderHtml() {
         + '<div class="task-right">'
         + (cachePct > 0 ? ringGauge(cachePct, col) : '')
         + '<span class="model-tag" title="' + esc(t.model) + '">' + esc(t.model || t.engine) + '</span>'
+        + (t.status !== 'running' && t.sessionId ? '<button class="resume-btn" data-resume="' + esc(t.id) + '" title="带原上下文续聊追问">↻ 续聊</button>' : '')
         + (t.status === 'running' ? '<button class="stop-btn" data-stop="' + esc(t.id) + '">停止</button>' : '')
         + '</div>'
         + '</div>'
@@ -1110,6 +1386,47 @@ function renderHtml() {
   document.getElementById('sync-dsh-btn').addEventListener('click', doSyncDsh);
   document.getElementById('banner-sync-btn').addEventListener('click', doSyncDsh);
 
+  document.getElementById('copy-web-prompt-btn')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(WEB_AI_PROMPT);
+      showToast('已复制网页版 AI 分工指令，可直接粘贴进 Custom Instructions / Gem');
+    } catch {
+      showToast('复制失败，请检查剪贴板权限');
+    }
+  });
+
+  document.getElementById('sound-btn')?.addEventListener('click', () => {
+    soundEnabled = !soundEnabled;
+    try { localStorage.setItem('agy_cli_bridge_sound', soundEnabled ? '1' : '0'); } catch {}
+    syncSoundBtn();
+    if (soundEnabled) playChime(true);
+    showToast(soundEnabled ? '已开启任务完成提示音' : '已静音提示音');
+  });
+
+  document.getElementById('stats-card')?.addEventListener('click', async e => {
+    const scopeBtn = e.target.closest('[data-scope]');
+    if (scopeBtn) {
+      statsScope = scopeBtn.dataset.scope;
+      document.querySelectorAll('#stats-card [data-scope]').forEach(x => x.classList.toggle('on', x === scopeBtn));
+      render(true);
+      return;
+    }
+    if (e.target.closest('#toggle-eb-btn')) {
+      showBreakdown = !showBreakdown;
+      document.getElementById('toggle-eb-btn')?.classList.toggle('on', showBreakdown);
+      render(true);
+      return;
+    }
+    if (e.target.closest('#reset-stats-btn')) {
+      if (!confirm('确认清零累计 Token 与费用统计账本？')) return;
+      const res = await fetch(authUrl('/api/stats/reset'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+      if (res.ok) {
+        showToast('已重置 Token 统计账本');
+        await poll();
+      }
+    }
+  });
+
   document.getElementById('clear-btn').addEventListener('click', async () => {
     await fetch(authUrl('/api/clear'), { method: 'POST', headers: authHeaders(true), body: '{}' });
     expandedId = '';
@@ -1136,6 +1453,38 @@ function renderHtml() {
       await poll();
       return;
     }
+    const resumeBtn = e.target.closest('[data-resume]');
+    if (resumeBtn) {
+      e.stopPropagation();
+      const tid = resumeBtn.dataset.resume;
+      const allTasks = [...(state?.activeTasks || []), ...(state?.recentTasks || [])];
+      const target = allTasks.find(t => t.id === tid);
+      if (target && target.sessionId) {
+        composer.hidden = false;
+        const cEng = document.getElementById('c-engine');
+        if (cEng && target.engine) cEng.value = target.engine;
+        const cCwd = document.getElementById('c-cwd');
+        if (cCwd && target.cwd) cCwd.value = target.cwd;
+        const cRole = document.getElementById('c-role');
+        if (cRole) cRole.value = ('续接: ' + (target.role || '')).slice(0, 48);
+        setResumeSession(target.sessionId, target.engine?.toUpperCase() || '');
+        document.getElementById('c-prompt')?.focus();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast('已载入会话上下文，输入追问即可续聊');
+      }
+      return;
+    }
+    const copyFinalBtn = e.target.closest('[data-copy-final]');
+    if (copyFinalBtn) {
+      e.stopPropagation();
+      const tid = copyFinalBtn.dataset.copyFinal;
+      const allTasks = [...(state?.activeTasks || []), ...(state?.recentTasks || [])];
+      const target = allTasks.find(t => t.id === tid);
+      if (target?.finalText) {
+        try { await navigator.clipboard.writeText(target.finalText); showToast('已复制完整结果'); } catch {}
+      }
+      return;
+    }
     const copyEl = e.target.closest('[data-copy]');
     if (copyEl) {
       e.stopPropagation();
@@ -1153,24 +1502,39 @@ function renderHtml() {
   const composer = document.getElementById('composer');
   document.getElementById('toggle-compose-btn').addEventListener('click', () => {
     composer.hidden = !composer.hidden;
+    if (composer.hidden) setResumeSession('');
   });
-  document.getElementById('c-cancel').addEventListener('click', () => { composer.hidden = true; });
+  document.getElementById('c-resume-clear')?.addEventListener('click', () => setResumeSession(''));
+  document.getElementById('c-cancel').addEventListener('click', () => {
+    composer.hidden = true;
+    setResumeSession('');
+  });
   document.getElementById('c-submit').addEventListener('click', async () => {
     const prompt = document.getElementById('c-prompt').value.trim();
     const cwd = document.getElementById('c-cwd').value.trim();
     const engine = document.getElementById('c-engine').value;
     const permission = document.getElementById('c-perm').value;
     const role = document.getElementById('c-role').value.trim() || '快速执行任务';
+    const model = (document.getElementById('c-model')?.value || '').trim();
     if (!prompt) { showToast('请先输入任务指令'); return; }
     const res = await fetch(authUrl('/api/run'), {
       method: 'POST',
       headers: authHeaders(true),
-      body: JSON.stringify({ engine, permission, role, cwd: cwd || undefined, prompt })
+      body: JSON.stringify({
+        engine,
+        permission,
+        role,
+        cwd: cwd || undefined,
+        model: model || undefined,
+        sessionId: resumeSessionId || undefined,
+        prompt
+      })
     });
     const data = await res.json().catch(() => ({}));
     if (data.ok) {
       composer.hidden = true;
       document.getElementById('c-prompt').value = '';
+      setResumeSession('');
       expandedId = data.id || '';
       showToast('已派发至 ' + engine.toUpperCase());
       await poll();
@@ -1335,6 +1699,13 @@ export function startMonitorServer({
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/stats/reset') {
+      const stats = resetUsageStats(dataDir);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, stats }));
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/run') {
       try {
         const body = await readJsonBody(req);
@@ -1344,6 +1715,8 @@ export function startMonitorServer({
           cwd: body.cwd || process.cwd(),
           role: body.role || '面板快速任务',
           permission: body.permission || 'workspace-write',
+          model: body.model || '',
+          sessionId: body.sessionId || '',
           async: true
         });
         res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });

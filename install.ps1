@@ -15,7 +15,7 @@ Write-Host "[OK] 检测到 Node.js: $nodeVer" -ForegroundColor Green
 
 # 2. 复制插件目录到 ~/.gemini/config/plugins/agy-cli-bridge（支持热覆盖升级，不因 sidecar 运行目录占用而失败）
 New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-$items = @("plugin.json", "mcp_config.json", "README.md", "LICENSE", "start-web-mcp.ps1", "start-web-mcp.sh", "assets", "lib", "scripts", "sidecars", "skills", "rules")
+$items = @("plugin.json", "mcp_config.json", "README.md", "LICENSE", "start-web-mcp.cmd", "start-web-mcp.ps1", "start-web-mcp.sh", "assets", "lib", "scripts", "sidecars", "skills", "rules")
 foreach ($item in $items) {
   $srcPath = Join-Path $srcDir $item
   $dstPath = Join-Path $targetDir $item
@@ -32,7 +32,7 @@ Write-Host "[OK] 插件已安装至: $targetDir" -ForegroundColor Green
 
 # 3. 探测本机已安装的编程 CLI
 Write-Host "`n--- 探测本机可用编程 CLI 引擎 ---" -ForegroundColor Cyan
-foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode")) {
+foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode", "gemini")) {
   $cmd = Get-Command $cli -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($cmd) {
     Write-Host ("  [已安装] {0,-10} -> {1}" -f $cli, $cmd.Source) -ForegroundColor Green

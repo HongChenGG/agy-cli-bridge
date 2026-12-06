@@ -2,13 +2,11 @@
 /**
  * Web MCP Bridge + Live Monitor One-Click Launcher
  *
- * Bridges web-based AI chat interfaces (Google Gemini Web, AI Studio, ChatGPT, Grok, Perplexity)
- * via the `MCP SuperAssistant` browser extension (`http://localhost:3006/sse`) directly to:
- *   1. `@modelcontextprotocol/server-filesystem` (for reading project architecture & diffs)
- *   2. `agy-cli-bridge` MCP server (for delegating multi-step coding & testing to local CLIs: dsh / pi / codex / claude / opencode)
- * Plus launches the live visual monitor dashboard on `http://127.0.0.1:3890/?token=...`.
- *
- * Zero personal paths are stored in the repository; runtime config is generated dynamically.
+ * Features:
+ *   - Supports single or multiple workspace folders (`--workspace dir1 --workspace dir2`, or drag-and-drop onto `start-web-mcp.cmd`)
+ *   - Remembers last used workspace directories in local plugin settings (outside git)
+ *   - Starts live Token & Task Monitor UI (`http://127.0.0.1:3890/?token=...`) with optional `--open` auto-browser launch
+ *   - Starts `@srbhptl39/mcp-superassistant-proxy` on `http://localhost:3006/sse` bridging `filesystem` + `cli-bridge`
  */
 
 import { spawn } from 'node:child_process';
@@ -16,29 +14,34 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSpawnSpec } from '../lib/adapters.mjs';
-import { resolveDataDir } from '../lib/store.mjs';
+import { readSettings, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
 const MCP_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'cli-bridge-mcp.mjs');
 
-function parseArgs(argv) {
+function parseArgs(argv, dataDir) {
   const workspaces = [];
   let proxyPort = Number(process.env.AGY_WEB_MCP_PORT || 3006);
   let monitorPort = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890);
   let dryRun = false;
+  let openBrowser = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if ((arg === '--workspace' || arg === '-w') && argv[i + 1]) {
-      workspaces.push(resolve(argv[++i]));
+      for (const piece of String(argv[++i]).split(',')) {
+        if (piece.trim()) workspaces.push(resolve(piece.trim()));
+      }
     } else if (arg === '--port' && argv[i + 1]) {
       proxyPort = Number(argv[++i]) || 3006;
     } else if (arg === '--monitor-port' && argv[i + 1]) {
       monitorPort = Number(argv[++i]) || 3890;
     } else if (arg === '--no-monitor') {
       monitorPort = 0;
+    } else if (arg === '--open') {
+      openBrowser = true;
     } else if (arg === '--dry-run') {
       dryRun = true;
     } else if (!arg.startsWith('-')) {
@@ -46,23 +49,29 @@ function parseArgs(argv) {
     }
   }
 
-  if (workspaces.length === 0) {
-    workspaces.push(process.cwd());
-  }
+  const dedupValid = list => {
+    const out = [];
+    for (const dir of list) {
+      try {
+        if (existsSync(dir) && statSync(dir).isDirectory() && !out.includes(dir)) {
+          out.push(dir);
+        }
+      } catch {}
+    }
+    return out;
+  };
 
-  const validWorkspaces = [];
-  for (const dir of workspaces) {
-    try {
-      if (existsSync(dir) && statSync(dir).isDirectory()) {
-        validWorkspaces.push(dir);
-      }
-    } catch {}
-  }
+  let validWorkspaces = dedupValid(workspaces);
   if (validWorkspaces.length === 0) {
-    validWorkspaces.push(process.cwd());
+    // Reuse last saved workspaces if launched by double-clicking from inside the plugin folder
+    const saved = readSettings(dataDir).lastWorkspaces || [];
+    const cwd = process.cwd();
+    const isInsidePlugin = cwd.toLowerCase() === PLUGIN_ROOT.toLowerCase();
+    validWorkspaces = isInsidePlugin && saved.length > 0 ? dedupValid(saved) : dedupValid([cwd]);
+    if (validWorkspaces.length === 0) validWorkspaces = [cwd];
   }
 
-  return { workspaces: validWorkspaces, proxyPort, monitorPort, dryRun };
+  return { workspaces: validWorkspaces, proxyPort, monitorPort, dryRun, openBrowser };
 }
 
 function findNpxBinary() {
@@ -76,10 +85,26 @@ function findNpxBinary() {
   return 'npx';
 }
 
+function openUrlInBrowser(url) {
+  try {
+    if (process.platform === 'win32') {
+      spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch {}
+}
+
 async function main() {
-  const opts = parseArgs(process.argv.slice(2));
   const dataDir = resolveDataDir();
   mkdirSync(dataDir, { recursive: true });
+  const opts = parseArgs(process.argv.slice(2), dataDir);
+
+  if (!opts.dryRun) {
+    try { writeSettings({ lastWorkspaces: opts.workspaces }, dataDir); } catch {}
+  }
 
   const npxBin = findNpxBinary();
   const runtimeConfigPath = join(dataDir, 'web-mcp-runtime.json');
@@ -104,7 +129,7 @@ async function main() {
   process.stdout.write('\n============================================================\n');
   process.stdout.write('  CLI 引擎桥 · 网页版大模型 MCP 桥接启动器\n');
   process.stdout.write('============================================================\n');
-  process.stdout.write(`[工作区目录] ${opts.workspaces.join(', ')}\n`);
+  process.stdout.write(`[工作区目录] ${opts.workspaces.join(' | ')}\n`);
   process.stdout.write(`[运行时配置] ${runtimeConfigPath}\n`);
 
   if (opts.dryRun) {
@@ -116,7 +141,9 @@ async function main() {
   if (opts.monitorPort > 0) {
     try {
       monitor = await startMonitorServer({ port: opts.monitorPort, dataDir });
-      process.stdout.write(`[监控面板]   http://127.0.0.1:${monitor.port}/?token=${monitor.token}\n`);
+      const monitorUrl = `http://127.0.0.1:${monitor.port}/?token=${monitor.token}`;
+      process.stdout.write(`[监控面板]   ${monitorUrl}\n`);
+      if (opts.openBrowser) openUrlInBrowser(monitorUrl);
     } catch (err) {
       process.stderr.write(`[提示] 监控面板端口 ${opts.monitorPort} 启动跳过 (${err.message})\n`);
     }

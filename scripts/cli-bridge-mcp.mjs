@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
+import { inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
 import { createCliBridgeRunner, DEFAULT_WAIT_MS } from '../lib/runner.mjs';
 import { clearFinishedTasks, resolveDataDir, writeSettings } from '../lib/store.mjs';
 
@@ -24,7 +24,7 @@ export const SERVER_INFO = {
 export const TOOLS = [
   {
     name: 'cli_list_engines',
-    description: 'Detect locally installed native coding-agent CLIs (dsh / pi / codex / claude / opencode), report versions, active model routes, DSH headless config readiness, and inspect active/recent CLI worker tasks. Active tasks carry stillRunning: true and can be awaited with cli_worker_run({ taskId, waitOnly: true }).',
+    description: 'Detect locally installed native coding-agent CLIs (dsh / pi / codex / claude / opencode / gemini), report versions, active model routes, DSH headless config readiness, cumulative today/allTime token & cost stats, and active/recent CLI worker tasks. Active tasks carry stillRunning: true and can be awaited with cli_worker_run({ taskId, waitOnly: true }).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -38,14 +38,14 @@ export const TOOLS = [
   },
   {
     name: 'cli_worker_run',
-    description: 'Delegate a local coding, debugging, refactoring, or testing task to a native coding-agent CLI (defaults to DeepSeek Harness `dsh` in full-power headless JSON mode; also supports `pi`, `codex`, `claude`, and `opencode`). Supports background decoupled execution (waitMs/async/waitOnly), native session resume via sessionId, and live progress telemetry in the CLI 引擎桥 side pane.',
+    description: 'Delegate a local coding, debugging, refactoring, or testing task to a native coding-agent CLI (defaults to DeepSeek Harness `dsh` in full-power headless JSON mode; also supports `pi`, `codex`, `claude`, `opencode`, and `gemini`). Supports background decoupled execution (waitMs/async/waitOnly), native session resume via sessionId, and live progress telemetry in the CLI 引擎桥 side pane.',
     inputSchema: {
       type: 'object',
       properties: {
         engine: {
           type: 'string',
           enum: [...SUPPORTED_ENGINES],
-          description: 'Target local CLI engine: dsh (DeepSeek Harness, default), pi (Pi Coding Agent), codex, claude, or opencode. Omit to use configured defaultEngine.'
+          description: 'Target local CLI engine: dsh (DeepSeek Harness, default), pi (Pi Coding Agent), codex, claude, opencode, or gemini. Omit to use configured defaultEngine.'
         },
         prompt: {
           type: 'string',
@@ -66,7 +66,7 @@ export const TOOLS = [
         },
         model: {
           type: 'string',
-          description: 'Optional model override for engines that support CLI model flags (codex/claude/opencode).'
+          description: 'Optional model override for engines that support CLI model flags (pi/codex/claude/opencode/gemini).'
         },
         sessionId: {
           type: 'string',
@@ -131,6 +131,29 @@ export const TOOLS = [
           description: 'Optional: clear finished task history from the monitor panel.'
         }
       },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'cli_workspace_diff',
+    description: 'Fast read-only Git review tool returning branch, git status --short, diff --stat, and unified git diff for reviewing CLI worker changes (ideal for Web AI / main-model final diff acceptance without extra LLM turns).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: {
+          type: 'string',
+          description: 'Absolute path to the Git workspace directory.'
+        },
+        file: {
+          type: 'string',
+          description: 'Optional relative file path to scope the diff to a single file.'
+        },
+        maxChars: {
+          type: 'integer',
+          description: 'Optional maximum diff characters to return (default 24000, max 48000).'
+        }
+      },
+      required: ['cwd'],
       additionalProperties: false
     }
   }
@@ -249,6 +272,14 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir() } = {}) {
         out.ok = false;
       }
       return makeToolResult(out, !out.ok);
+    }
+    if (name === 'cli_workspace_diff') {
+      const res = inspectWorkspaceDiff({
+        cwd: args.cwd,
+        file: args.file,
+        maxChars: args.maxChars
+      });
+      return makeToolResult(res, !res.ok);
     }
     return makeToolResult({ ok: false, error: `Unknown tool: ${name}` }, true);
   }

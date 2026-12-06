@@ -1,6 +1,6 @@
 ---
 name: cli-bridge
-description: Delegate local coding, debugging, refactoring, and test execution to full-power native coding-agent CLIs (DeepSeek Harness `dsh` by default, plus `pi`, `codex`, `claude`, and `opencode`) via the `agy-cli-bridge_bridge` MCP server, with live side-pane monitoring in `CLI 引擎桥`.
+description: Delegate local coding, debugging, refactoring, and test execution to full-power native coding-agent CLIs (DeepSeek Harness `dsh` by default, plus `pi`, `codex`, `claude`, `opencode`, and `gemini`) via the `agy-cli-bridge_bridge` MCP server, with live Token analytics & monitoring in `CLI 引擎桥` and fast `cli_workspace_diff` review.
 ---
 
 # CLI 引擎桥（主模型分析验收 + 原生满血 CLI 执行）
@@ -20,15 +20,17 @@ Use this skill to delegate local-codebase execution tasks to the user's installe
 ## 2. Available MCP Tools (`agy-cli-bridge_bridge`)
 
 1. **`cli_list_engines`**
-   - Probes installed CLIs (`dsh`, `pi`, `codex`, `claude`, `opencode`), checks `dsh` headless config readiness, and returns `activeTasks` & `recentTasks`.
+   - Probes installed CLIs (`dsh`, `pi`, `codex`, `claude`, `opencode`, `gemini`), checks `dsh` headless config readiness, reports persistent `stats` (`today` & `allTime` token/cache/cost analytics), and returns `activeTasks` & `recentTasks`.
 2. **`cli_worker_run`**
-   - Launch: `{ cwd, prompt, role, engine?, permission?, waitMs?, async?, parentConversationId? }` (always pass absolute `cwd` and concise Chinese/English `role`).
+   - Launch: `{ cwd, prompt, role, engine?, permission?, model?, waitMs?, async?, parentConversationId? }` (always pass absolute `cwd` and concise Chinese/English `role`).
    - Parallel tasks: launch independent slices with `async: true` (or `waitMs: 0`), then collect each with `{ taskId, waitOnly: true }`.
    - Long tasks (> `waitMs`): returns `{ ok: true, status: "running", stillRunning: true, id, sessionId, step, ... }` cleanly without aborting. Always continue waiting with `cli_worker_run({ taskId, waitOnly: true })` — never re-send the prompt!
    - Follow-up / review fixes: pass `{ sessionId, prompt, cwd, engine }` after a run finishes to resume inside the native CLI with full conversation history.
-3. **`cli_worker_stop`**
+3. **`cli_workspace_diff`**
+   - Fast read-only Git review tool (`{ cwd, file?, maxChars? }`) returning `branch`, `status`, `stat`, and unified `diff` in <100ms — ideal for reviewing CLI worker changes before acceptance.
+4. **`cli_worker_stop`**
    - Terminates a running CLI task cleanly by `taskId` or `sessionId`.
-4. **`cli_sync_dsh_config`**
+5. **`cli_sync_dsh_config`**
    - One-click syncs `~/.dsh/profiles/desktop` (or `web`) model routes into `~/.dsh/profiles/headless/cordis.patch.yml` (never reads or exposes secret keys) and optionally sets `defaultEngine`.
 
 ## 3. Live Monitor Panel Pill

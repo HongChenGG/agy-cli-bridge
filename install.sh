@@ -13,7 +13,7 @@ fi
 echo "[OK] 检测到 Node.js: $(node -v)"
 
 mkdir -p "$TARGET_DIR"
-for item in plugin.json mcp_config.json README.md LICENSE start-web-mcp.ps1 start-web-mcp.sh assets lib scripts sidecars skills rules; do
+for item in plugin.json mcp_config.json README.md LICENSE start-web-mcp.cmd start-web-mcp.ps1 start-web-mcp.sh assets lib scripts sidecars skills rules; do
   if [ -e "$SRC_DIR/$item" ]; then
     rm -rf "$TARGET_DIR/$item"
     cp -R "$SRC_DIR/$item" "$TARGET_DIR/$item"
@@ -23,7 +23,7 @@ echo "[OK] 插件已安装至: $TARGET_DIR"
 
 echo ""
 echo "--- 探测本机可用编程 CLI 引擎 ---"
-for cli in dsh pi codex claude opencode; do
+for cli in dsh pi codex claude opencode gemini; do
   if p="$(command -v "$cli" 2>/dev/null)"; then
     printf "  [已安装] %-10s -> %s\n" "$cli" "$p"
   else
