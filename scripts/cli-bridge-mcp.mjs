@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
 import { createCliBridgeRunner, DEFAULT_WAIT_MS } from '../lib/runner.mjs';
 import { clearFinishedTasks, resolveDataDir, writeSettings } from '../lib/store.mjs';
+import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -20,6 +21,50 @@ export const SERVER_INFO = {
   name: 'agy-cli-bridge_bridge',
   version: readPluginVersion()
 };
+
+export const APP_RESOURCE_URI = 'ui://codepilot/app.html';
+
+export const MCP_APP_TOOLS = [
+  {
+    name: 'codepilot_dashboard',
+    title: '驭码',
+    description: '打开驭码 (CodePilot) 全屏控制台，查看本地 CLI 实时任务、Token 与缓存统计看板、切换全量本地模型或挂载工作区目录。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false
+    },
+    _meta: {
+      ui: {
+        resourceUri: APP_RESOURCE_URI
+      },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'global', title: '驭码' }
+        ]
+      }
+    }
+  },
+  {
+    name: 'codepilot_app_api',
+    title: 'CodePilot App RPC',
+    description: 'Internal RPC bridge for the CodePilot MCP App UI.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        route: { type: 'string' },
+        body: { type: 'object' }
+      },
+      required: ['route'],
+      additionalProperties: false
+    },
+    _meta: {
+      ui: {
+        visibility: ['app']
+      }
+    }
+  }
+];
 
 export const TOOLS = [
   {
@@ -365,6 +410,32 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
       });
       return makeToolResult(res, !res.ok);
     }
+    if (name === 'codepilot_dashboard') {
+      const snap = await handleMonitorApiRequest({
+        route: '/api/status',
+        body: {},
+        runner,
+        dataDir
+      });
+      return {
+        content: [{ type: 'text', text: '驭码 CodePilot 全屏控制台已打开。' }],
+        structuredContent: snap.data,
+        isError: false
+      };
+    }
+    if (name === 'codepilot_app_api') {
+      const apiRes = await handleMonitorApiRequest({
+        route: args?.route || '/api/status',
+        body: args?.body && typeof args.body === 'object' ? args.body : {},
+        runner,
+        dataDir
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ status: apiRes.status, ok: apiRes.data?.ok !== false }) }],
+        structuredContent: apiRes,
+        isError: apiRes.status >= 400
+      };
+    }
     return makeToolResult({ ok: false, error: `Unknown tool: ${name}` }, true);
   }
 
@@ -388,7 +459,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
           id,
           result: {
             protocolVersion: clientProto,
-            capabilities: { tools: {} },
+            capabilities: { tools: {}, resources: {} },
             serverInfo: SERVER_INFO
           }
         });
@@ -412,13 +483,64 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
       };
       const listedTools = isWebMode
         ? TOOLS.map(t => ({ ...t, description: WEB_COMPACT_DESC[t.name] || t.description }))
-        : TOOLS;
+        : [...TOOLS, ...MCP_APP_TOOLS];
       if (hasId) send({ jsonrpc: '2.0', id, result: { tools: listedTools } });
       return;
     }
 
     if (method === 'resources/list') {
-      if (hasId) send({ jsonrpc: '2.0', id, result: { resources: [] } });
+      const isWebMode = process.env.AGY_WEB_MCP_MODE === '1';
+      const resources = isWebMode
+        ? []
+        : [
+            {
+              uri: APP_RESOURCE_URI,
+              name: '驭码 CodePilot',
+              description: '驭码 CodePilot 全屏控制台（本地 CLI 任务监控、全量模型选择、工作区挂载与 Token 缓存统计看板）',
+              mimeType: 'text/html;profile=mcp-app',
+              _meta: {
+                ui: {
+                  prefersBorder: false
+                }
+              }
+            }
+          ];
+      if (hasId) send({ jsonrpc: '2.0', id, result: { resources } });
+      return;
+    }
+
+    if (method === 'resources/read') {
+      const reqUri = String(msg.params?.uri || '').trim();
+      if (reqUri !== APP_RESOURCE_URI) {
+        if (hasId) {
+          send({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: `Resource not found: ${reqUri}` }
+          });
+        }
+        return;
+      }
+      if (hasId) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri: APP_RESOURCE_URI,
+                mimeType: 'text/html;profile=mcp-app',
+                text: renderHtml({ mcpApp: true }),
+                _meta: {
+                  ui: {
+                    prefersBorder: false
+                  }
+                }
+              }
+            ]
+          }
+        });
+      }
       return;
     }
 

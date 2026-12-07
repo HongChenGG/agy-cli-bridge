@@ -11,6 +11,19 @@ import { clearFinishedTasks, isProcessAlive, readSettings, resetUsageStats, reso
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WEB_LAUNCHER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs');
+const MCP_APP_BRIDGE_FILE = join(PLUGIN_ROOT, 'lib', 'mcp-app-bridge.min.js');
+let cachedMcpAppBridgeJs = '';
+
+function loadMcpAppBridgeJs() {
+  if (cachedMcpAppBridgeJs) return cachedMcpAppBridgeJs;
+  try {
+    if (existsSync(MCP_APP_BRIDGE_FILE)) {
+      cachedMcpAppBridgeJs = readFileSync(MCP_APP_BRIDGE_FILE, 'utf8');
+      return cachedMcpAppBridgeJs;
+    }
+  } catch {}
+  return '';
+}
 
 function getWindowsStartupVbsPath() {
   if (process.platform !== 'win32') return '';
@@ -234,8 +247,8 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
   });
 }
 
-function renderHtml() {
-  return String.raw`<!DOCTYPE html>
+export function renderHtml({ mcpApp = false } = {}) {
+  const baseHtml = String.raw`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
@@ -1394,6 +1407,24 @@ function renderHtml() {
     if (token) h['x-sidecar-token'] = token;
     return h;
   };
+  async function apiFetch(path, opts = {}) {
+    if (window.__AGY_MCP_APP__ && typeof window.__AGY_MCP_APP__.callApi === 'function') {
+      let parsedBody = {};
+      if (opts && typeof opts.body === 'string' && opts.body.trim()) {
+        try { parsedBody = JSON.parse(opts.body); } catch {}
+      }
+      const rpcRes = await window.__AGY_MCP_APP__.callApi(path, parsedBody);
+      const st = Number(rpcRes && rpcRes.status) || 200;
+      const payload = (rpcRes && rpcRes.data !== undefined) ? rpcRes.data : (rpcRes || {});
+      return {
+        ok: st >= 200 && st < 300,
+        status: st,
+        json: async () => payload
+      };
+    }
+    const targetUrl = authUrl(path);
+    return fetch(targetUrl, opts);
+  }
 
   function fileUriToPath(uri) {
     if (!uri || typeof uri !== 'string') return '';
@@ -2013,7 +2044,7 @@ function renderHtml() {
     if (!force && document.hidden) return;
     pollInFlight = true;
     try {
-      const res = await fetch(authUrl('/api/status'), { headers: authHeaders(false), cache: 'no-store' });
+      const res = await apiFetch('/api/status', { headers: authHeaders(false), cache: 'no-store' });
       const authBanner = document.getElementById('auth-banner');
       if (res.status === 401) {
         if (authBanner) authBanner.hidden = false;
@@ -2042,7 +2073,7 @@ function renderHtml() {
 
   async function saveSettingsPatch(patch, okMsg = '') {
     try {
-      const res = await fetch(authUrl('/api/settings'), {
+      const res = await apiFetch('/api/settings', {
         method: 'POST',
         headers: authHeaders(true),
         body: JSON.stringify(patch)
@@ -2327,7 +2358,7 @@ function renderHtml() {
     if (!clean.length) {
       await saveSettingsPatch({ lastWorkspaces: [] });
       if (state?.webBridge?.running) {
-        await fetch(authUrl('/api/web-bridge'), {
+        await apiFetch('/api/web-bridge', {
           method: 'POST',
           headers: authHeaders(true),
           body: JSON.stringify({ action: 'stop' })
@@ -2339,7 +2370,7 @@ function renderHtml() {
       return;
     }
     try {
-      const res = await fetch(authUrl('/api/web-bridge'), {
+      const res = await apiFetch('/api/web-bridge', {
         method: 'POST',
         headers: authHeaders(true),
         body: JSON.stringify({ action: 'start', workspaces: clean })
@@ -2389,7 +2420,7 @@ function renderHtml() {
     btn.disabled = true;
     btn.textContent = '选择中…';
     try {
-      const res = await fetch(authUrl('/api/pick-folder'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+      const res = await apiFetch('/api/pick-folder', { method: 'POST', headers: authHeaders(true), body: '{}' });
       const data = await res.json().catch(() => ({}));
       if (data.ok && data.path) {
         const cur = currentWorkspacesList();
@@ -2445,7 +2476,7 @@ function renderHtml() {
     const btn = document.getElementById('web-bridge-btn');
     if (btn) btn.textContent = running ? '关闭中…' : '启动中…';
     try {
-      const res = await fetch(authUrl('/api/web-bridge'), {
+      const res = await apiFetch('/api/web-bridge', {
         method: 'POST',
         headers: authHeaders(true),
         body: JSON.stringify(running ? { action: 'stop' } : { action: 'start', workspaces: parts })
@@ -2466,7 +2497,7 @@ function renderHtml() {
 
   async function doSyncDsh() {
     try {
-      const res = await fetch(authUrl('/api/sync-dsh'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+      const res = await apiFetch('/api/sync-dsh', { method: 'POST', headers: authHeaders(true), body: '{}' });
       const data = await res.json().catch(() => ({}));
       if (data.ok) showToast('已从 ' + data.sourceProfile + ' 同步 ' + data.model + ' 到 DSH headless');
       else showToast(data.error || '同步失败');
@@ -2505,7 +2536,7 @@ function renderHtml() {
   document.getElementById('autostart-btn')?.addEventListener('click', async () => {
     const curAuto = Boolean(state?.webBridge?.autoStart);
     try {
-      const res = await fetch(authUrl('/api/startup'), {
+      const res = await apiFetch('/api/startup', {
         method: 'POST',
         headers: authHeaders(true),
         body: JSON.stringify({ enabled: !curAuto })
@@ -2569,7 +2600,7 @@ function renderHtml() {
       }
       disarmResetBtn();
       try {
-        const res = await fetch(authUrl('/api/stats/reset'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+        const res = await apiFetch('/api/stats/reset', { method: 'POST', headers: authHeaders(true), body: '{}' });
         if (res.ok) {
           showToast('已重置 Token 统计账本');
           await poll(true);
@@ -2584,7 +2615,7 @@ function renderHtml() {
 
   document.getElementById('clear-btn').addEventListener('click', async () => {
     try {
-      const res = await fetch(authUrl('/api/clear'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+      const res = await apiFetch('/api/clear', { method: 'POST', headers: authHeaders(true), body: '{}' });
       if (res.ok) {
         expandedId = '';
         showToast('已清空已完成的历史记录');
@@ -2612,7 +2643,7 @@ function renderHtml() {
       const id = stopBtn.dataset.stop;
       stopBtn.disabled = true;
       try {
-        const res = await fetch(authUrl('/api/stop'), { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ taskId: id }) });
+        const res = await apiFetch('/api/stop', { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ taskId: id }) });
         showToast(res.ok ? '已发送中止指令' : '中止失败 (' + res.status + ')');
         await poll(true);
       } catch {
@@ -2697,7 +2728,7 @@ function renderHtml() {
     submitBtn.disabled = true;
     submitBtn.textContent = '派发中...';
     try {
-      const res = await fetch(authUrl('/api/run'), {
+      const res = await apiFetch('/api/run', {
         method: 'POST',
         headers: authHeaders(true),
         body: JSON.stringify({
@@ -2730,12 +2761,26 @@ function renderHtml() {
     }
   });
 
+  if (window.__AGY_MCP_APP__ && typeof window.__AGY_MCP_APP__.onInitialStatus === 'function') {
+    window.__AGY_MCP_APP__.onInitialStatus(initData => {
+      if (initData && initData.engines) {
+        state = initData;
+        render(true);
+      }
+    });
+  }
+
   poll(true);
   setInterval(() => poll(false), 1200);
 })();
 </script>
 </body>
 </html>`;
+  if (!mcpApp) return baseHtml;
+  const bridgeJs = loadMcpAppBridgeJs();
+  return baseHtml
+    .replace('<script src="/preload.js"></script>', () => '<script>' + bridgeJs + '</script>')
+    .replace('max-width: 720px;', 'max-width: 1080px; padding: 18px 20px 32px;');
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -2766,6 +2811,108 @@ function isAllowedOrigin(req) {
     return false;
   }
   return true;
+}
+
+export async function handleMonitorApiRequest({ route, body = {}, runner, dataDir = resolveDataDir() }) {
+  const cleanRoute = String(route || '').trim();
+  const pathname = cleanRoute.split('?')[0];
+
+  if (pathname === '/api/status') {
+    const forceProbe = cleanRoute.includes('force=1') || Boolean(body?.force);
+    const desktopCandidate = join(homedir(), 'Desktop');
+    return {
+      status: 200,
+      data: {
+        ...runner.listStatus({ forceProbe }),
+        webBridge: {
+          ...inspectWebBridge(dataDir),
+          desktopDir: existsSync(desktopCandidate) ? desktopCandidate : '',
+          autoStartSupported: process.platform === 'win32',
+          autoStart: isAutoStartEnabled()
+        }
+      }
+    };
+  }
+
+  if (pathname === '/api/pick-folder') {
+    const picked = await pickFolderNativeDialog();
+    return { status: 200, data: { ok: true, path: picked || '' } };
+  }
+
+  if (pathname === '/api/startup') {
+    const result = setAutoStartEnabled(Boolean(body?.enabled));
+    return { status: result.ok ? 200 : 400, data: result };
+  }
+
+  if (pathname === '/api/web-bridge') {
+    try {
+      if (body?.action === 'stop') {
+        return { status: 200, data: { ok: true, webBridge: stopWebBridge(dataDir) } };
+      }
+      const fallbackList = readSettings(dataDir).lastWorkspaces || [];
+      const validDirs = parseWorkspaceList(body?.workspaces ?? body?.cwd, fallbackList);
+      if (!validDirs.length) {
+        return { status: 400, data: { ok: false, error: '未找到有效的本地文件夹路径，请检查目录是否存在' } };
+      }
+      writeSettings({ lastWorkspaces: validDirs }, dataDir);
+      const wb = await startWebBridge(validDirs, dataDir);
+      return { status: 200, data: { ok: true, webBridge: wb } };
+    } catch (err) {
+      return { status: 400, data: { ok: false, error: err?.message || String(err) } };
+    }
+  }
+
+  if (pathname === '/api/settings') {
+    try {
+      const saved = writeSettings(body, dataDir);
+      return { status: 200, data: { ok: true, settings: saved } };
+    } catch (err) {
+      return { status: 400, data: { ok: false, error: err?.message || String(err) } };
+    }
+  }
+
+  if (pathname === '/api/sync-dsh') {
+    const result = syncDshHeadlessConfig();
+    return { status: result.ok ? 200 : 400, data: result };
+  }
+
+  if (pathname === '/api/stop') {
+    const result = runner.stopTask(body?.taskId);
+    return { status: result.ok ? 200 : 404, data: result };
+  }
+
+  if (pathname === '/api/clear') {
+    return { status: 200, data: { ok: true, remaining: clearFinishedTasks(dataDir) } };
+  }
+
+  if (pathname === '/api/stats/reset') {
+    return { status: 200, data: { ok: true, stats: resetUsageStats(dataDir) } };
+  }
+
+  if (pathname === '/api/run') {
+    try {
+      const fallbackCwd = readSettings(dataDir).lastWorkspaces?.[0] || '';
+      const targetCwd = typeof body?.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : fallbackCwd;
+      if (!targetCwd) {
+        return { status: 400, data: { ok: false, code: 'invalid-cwd', error: '请先填写有效的工作目录 (cwd)' } };
+      }
+      const result = await runner.runTask({
+        engine: body.engine,
+        prompt: body.prompt,
+        cwd: targetCwd,
+        role: body.role || '面板快速任务',
+        permission: body.permission || 'workspace-write',
+        model: body.model || '',
+        sessionId: body.sessionId || '',
+        async: true
+      });
+      return { status: result.ok ? 200 : 400, data: result };
+    } catch (err) {
+      return { status: 400, data: { ok: false, error: err?.message || String(err) } };
+    }
+  }
+
+  return { status: 404, data: { ok: false, error: 'Not found' } };
 }
 
 export function startMonitorServer({
@@ -2863,141 +3010,32 @@ export function startMonitorServer({
     }
 
     if (req.method === 'GET' && url.pathname === '/api/status') {
-      const forceProbe = url.searchParams.get('force') === '1';
-      const desktopCandidate = join(homedir(), 'Desktop');
-      const statusPayload = {
-        ...runner.listStatus({ forceProbe }),
-        webBridge: {
-          ...inspectWebBridge(dataDir),
-          desktopDir: existsSync(desktopCandidate) ? desktopCandidate : '',
-          autoStartSupported: process.platform === 'win32',
-          autoStart: isAutoStartEnabled()
-        }
-      };
-      res.writeHead(200, {
+      const apiRes = await handleMonitorApiRequest({
+        route: url.pathname + url.search,
+        body: {},
+        runner,
+        dataDir
+      });
+      res.writeHead(apiRes.status, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store'
       });
-      res.end(JSON.stringify(statusPayload));
+      res.end(JSON.stringify(apiRes.data));
       return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/pick-folder') {
-      const picked = await pickFolderNativeDialog();
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, path: picked || '' }));
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/startup') {
+    if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
       try {
-        const body = await readJsonBody(req);
-        const result = setAutoStartEnabled(Boolean(body?.enabled));
-        res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(result));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: err.message }));
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/web-bridge') {
-      try {
-        const body = await readJsonBody(req);
-        if (body?.action === 'stop') {
-          const wb = stopWebBridge(dataDir);
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true, webBridge: wb }));
-          return;
-        }
-        const fallbackList = readSettings(dataDir).lastWorkspaces || [];
-        const validDirs = parseWorkspaceList(body?.workspaces ?? body?.cwd, fallbackList);
-        if (!validDirs.length) {
-          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: '未找到有效的本地文件夹路径，请检查目录是否存在' }));
-          return;
-        }
-        writeSettings({ lastWorkspaces: validDirs }, dataDir);
-        const wb = await startWebBridge(validDirs, dataDir);
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: true, webBridge: wb }));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: err.message }));
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/settings') {
-      try {
-        const body = await readJsonBody(req);
-        const saved = writeSettings(body, dataDir);
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: true, settings: saved }));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: err.message }));
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/sync-dsh') {
-      const result = syncDshHeadlessConfig();
-      res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(result));
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/stop') {
-      try {
-        const body = await readJsonBody(req);
-        const result = runner.stopTask(body?.taskId);
-        res.writeHead(result.ok ? 200 : 404, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(result));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: err.message }));
-      }
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/clear') {
-      const remaining = clearFinishedTasks(dataDir);
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, remaining }));
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/stats/reset') {
-      const stats = resetUsageStats(dataDir);
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, stats }));
-      return;
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/run') {
-      try {
-        const body = await readJsonBody(req, 512 * 1024);
-        const fallbackCwd = readSettings(dataDir).lastWorkspaces?.[0] || '';
-        const targetCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : fallbackCwd;
-        if (!targetCwd) {
-          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, code: 'invalid-cwd', error: '请先填写有效的工作目录 (cwd)' }));
-          return;
-        }
-        const result = await runner.runTask({
-          engine: body.engine,
-          prompt: body.prompt,
-          cwd: targetCwd,
-          role: body.role || '面板快速任务',
-          permission: body.permission || 'workspace-write',
-          model: body.model || '',
-          sessionId: body.sessionId || '',
-          async: true
+        const maxBytes = url.pathname === '/api/run' ? (512 * 1024) : (64 * 1024);
+        const body = await readJsonBody(req, maxBytes);
+        const apiRes = await handleMonitorApiRequest({
+          route: url.pathname,
+          body,
+          runner,
+          dataDir
         });
-        res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(result));
+        res.writeHead(apiRes.status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(apiRes.data));
       } catch (err) {
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: err.message }));

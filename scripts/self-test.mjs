@@ -556,7 +556,43 @@ try {
   assert.equal(splitPol.unifiedExecutor, false);
   assert.ok(splitPol.summary.includes('wb::cn:step-3.5-flash') && splitPol.summary.includes('wb::cn:deepseek-v4.1'));
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (18/18 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 19. MCP App Global Left-Sidebar Entrypoint + Self-Contained CSP-Safe UI Resource + App RPC
+  const appReplies = [];
+  const mcpAppSrv = createBridgeMcpServer({ dataDir: routeDataDir, send: msg => appReplies.push(msg) });
+  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 101, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+  assert.ok(appReplies[0]?.result?.capabilities?.resources, 'initialize must declare resources capability for MCP App');
+
+  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 102, method: 'tools/list' });
+  const appTools = appReplies[1]?.result?.tools || [];
+  const dashTool = appTools.find(t => t.name === 'codepilot_dashboard');
+  const rpcTool = appTools.find(t => t.name === 'codepilot_app_api');
+  assert.ok(dashTool && dashTool._meta?.ui?.resourceUri === 'ui://codepilot/app.html');
+  assert.deepEqual(dashTool._meta?.['com.google.antigravity/ui']?.entrypoints, [{ type: 'global', title: '驭码' }]);
+  assert.deepEqual(rpcTool?._meta?.ui?.visibility, ['app']);
+
+  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 103, method: 'resources/list' });
+  assert.equal(appReplies[2]?.result?.resources?.[0]?.uri, 'ui://codepilot/app.html');
+  assert.equal(appReplies[2]?.result?.resources?.[0]?.mimeType, 'text/html;profile=mcp-app');
+
+  await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 104, method: 'resources/read', params: { uri: 'ui://codepilot/app.html' } });
+  const appHtml = appReplies[3]?.result?.contents?.[0]?.text || '';
+  assert.ok(appHtml.length > 10_000 && appHtml.length < 10 * 1024 * 1024);
+  assert.ok(!appHtml.includes('<script src='), 'MCP App HTML must inline all scripts to comply with default-src none CSP');
+  const allInlineScripts = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(allInlineScripts.length, 2, 'MCP App HTML must contain inlined ext-apps SDK bundle + UI script');
+  for (const m of allInlineScripts) {
+    new Function(m[1]);
+  }
+
+  const dashCallRes = await mcpAppSrv.handleToolCall('codepilot_dashboard', {});
+  assert.equal(dashCallRes.isError, false);
+  assert.ok(dashCallRes.structuredContent?.engines && dashCallRes.structuredContent?.stats);
+  const rpcCallRes = await mcpAppSrv.handleToolCall('codepilot_app_api', { route: '/api/status' });
+  assert.equal(rpcCallRes.isError, false);
+  assert.equal(rpcCallRes.structuredContent?.status, 200);
+  mcpAppSrv.shutdown();
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (19/19 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
