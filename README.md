@@ -1,8 +1,36 @@
-# 驭码 CodePilot (`agy-cli-bridge`)
+<div align="center">
+  <img src="./assets/logo.svg" width="64" height="64" alt="驭码 CodePilot Logo" />
+  <h1>驭码 CodePilot (<code>agy-cli-bridge</code>)</h1>
+  <p><strong>零外部依赖的「主脑规划验收 · 本地满血执行」Orchestrator 多引擎编程指挥舱 & 全平台 MCP 桥接器</strong></p>
+  <p>
+    <a href="./README.md"><strong>简体中文</strong></a> · <a href="./README_EN.md">English</a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/version-v1.4.2-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
+    <img src="https://img.shields.io/badge/node-%3E%3D20-60a5fa?style=flat-square" alt="Node >= 20" />
+    <img src="https://img.shields.io/badge/self--test-22%2F22%20passing-22c55e?style=flat-square" alt="Self Test" />
+    <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
+  </p>
+</div>
 
-零外部依赖的 **「主脑规划验收 · 本地满血执行」Orchestrator 多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.4.2`）。
+---
 
-核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的官方满血编程 CLI 执行**——既保住架构上限，又把主模型额度消耗压降 **80%～95%**。
+核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读、高审美单文件创作与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的满血编程 CLI 执行**——既保住顶层架构与审美上限，又把主模型额度消耗压降 **80%～95%**，同时让本地引擎维持 **93%～98% 的 KV 提示词缓存命中率**。
+
+```mermaid
+flowchart LR
+  Brain["🧠 主脑指挥官 (Orchestrator)<br/>Antigravity · 网页版 Gemini/ChatGPT/Claude · Cursor"]
+  Bridge["🎛️ 驭码 CodePilot (MCP Bridge)<br/>智能分级 · 会话锁定 · 代理自愈 · Token 账本"]
+  Worker["⚡ 唯一本地 CLI 执行官 (同会话 95%+ 缓存)<br/>DSH · Pi · Claude Code · Codex · OpenCode · Gemini CLI"]
+  Repo["📁 本地代码仓<br/>读写编码 · 编译测试闭环"]
+
+  Brain -->|"1. 制定蓝图 & cli_worker_run(sessionId)"| Bridge
+  Bridge -->|"2. 满血无截断执行"| Worker
+  Worker <-->|"多步工具调用"| Repo
+  Worker -.->|"遇硬骨头 [ESCALATE_TO_MAIN]"| Brain
+  Repo -->|"3. cli_workspace_diff (0.1s 只读 git diff)"| Brain
+```
 
 ---
 
@@ -13,7 +41,7 @@
 | :--- | :--- | :--- |
 | **Antigravity 2.0** | Antigravity 桌面客户端（原生左侧栏全屏控制台 + 右侧实时监控分栏） | 一键运行 `install.ps1` / `install.sh` |
 | **网页版大模型（零 API 额度）** | **ChatGPT** (`chatgpt.com`)、**Google Gemini** (`gemini.google.com`)、**Google AI Studio**、**Claude** (`claude.ai`)、**Grok**、**Perplexity**、**DeepSeek 网页版**、**Kimi**、**Qwen Chat**、**OpenRouter Chat**、**GitHub Copilot 网页版** 等 15+ 平台 | Chrome 扩展 `MCP-SuperAssistant-G` / `MCP SuperAssistant` + 面板一键「🌐 网页桥 / 🚀 自启」 |
-| **标准 MCP 编程客户端** | **Muse Code**、**Cursor**、**Windsurf**、**Claude Desktop**、**Cline**、**Roo Code** 等所有支持标准 stdio MCP 的工具 | 直接复制下方第 5 节的 `mcpServers` 配置即可 |
+| **标准 MCP 编程客户端** | **Muse Code**、**Cursor**、**Windsurf**、**Claude Desktop**、**Cline**、**Roo Code** 等所有支持标准 stdio MCP 的工具 | 直接复制下方第 6 节的 `mcpServers` 配置即可 |
 
 > 注：Meta 的 **Muse Code** 终端版支持标准 MCP（可直接挂本插件）；网页版 Muse 若暂未在 `MCP SuperAssistant` 适配列表中，建议用 **Muse Code** 接入，网页端优先使用 **Gemini / ChatGPT / Claude / AI Studio**。
 
@@ -23,7 +51,7 @@
 | **DeepSeek Harness (`dsh`)** *(默认)* | `dsh --profile headless --json` | 原生完整交错思考链（`reasoning_content`）、95%～99% 提示词缓存命中、无步数截断、自主测试修复闭环 |
 | **Pi Coding Agent (`pi`)** | `pi -p --mode json` | 轻量极速 JSON 事件流、支持高阶思考档、只读 `--no-mcp` 隔离与 `--session-id` 会话续接 |
 | **OpenAI Codex (`codex`)** | `codex exec --json` | 原生沙箱隔离（`read-only` / `workspace-write` / `danger-full-access`）与线程恢复 |
-| **Claude Code (`claude`)** | `claude -p --output-format stream-json` | 原生 `stream-json` 流式遥测与 `--resume` 上下文续接 |
+| **Claude Code (`claude`)** | `claude -p --output-format stream-json` | 原生 `stream-json` 流式遥测、CC Switch 第三方网关无缝兼容与 `--resume` 上下文续接 |
 | **OpenCode (`opencode`)** | `opencode run --format json` | 多模型开源编程 CLI（超长指令自动转 `--file` 防命令行截断） |
 | **Gemini CLI (`gemini`)** | `gemini --output-format stream-json` | Google 官方命令行引擎（支持 `--approval-mode yolo` 与 `--resume` 会话续接） |
 
@@ -31,22 +59,42 @@
 
 ---
 
-## 二、核心功能一览
+## 二、多引擎接高性价比模型（如 DeepSeek）实测选型建议
 
-* **🖥️ 左侧导航栏全屏 MCP App + 右侧分栏双端同步**：原生集成 Antigravity `MCP App` 全局入口（左侧栏点 **「驭码」** 打开全屏指挥舱）与右侧分栏实时监控面板，并支持固定 Token 书签独立网页访问（`127.0.0.1:3890`）。
-* **🎛️ 全量模型零截断搜索 + 收藏置顶**：完整展开本机 `DSH`、`Pi`、`Codex`、`Claude`、`Gemini` 已配置的全部模型（不设 80 条截断），支持关键词秒筛、`★` 收藏置顶与自定义回车输入；`DSH` 原生支持 `--patch` 动态覆盖渠道、模型与思考档位（`off/low/medium/high/xhigh`）。
-* **🧠 Orchestrator 一主一从协同 + 遇难自动退回主脑**：默认锁定 **「单编译器同会话保缓存」**（杜绝多编译器拆活导致缓存清零与文件冲突），支持同引擎内可选配置独立轻活子模型；内置 `[ESCALATE_TO_MAIN]` 遇难退回协议（`🙋 遇难退回`），本地模型啃不下的硬骨头自动交回主脑亲自兜底。
-* **🔄 断流自动带 `sessionId` 分段续跑 + SOCKS 代理自愈**：自动识别 Windows `ALL_PROXY=socks5://` 并转换为 HTTP 代理防止 Node CLI 裸连掉线；遇到上游网关单次长流截断（`finish_reason: error` / `ECONNRESET`）时，自动携带已保存的 `sessionId` 断点续跑并引导分段写入。
-* **📁 弹窗选工作区 + 🌐 零黑框网页桥 + 🚀 开机静默自启**：内置原生系统文件夹选择框（支持多目录挂载与一键加桌面）、一键导出 `.md` 网页协作指令（完美适配 `MCP-SuperAssistant-G` 导入），以及 Windows 开机无黑框后台静默自启。
-* **📊 永久 Token 与缓存省费统计看板**：按**今日 / 历史累计 / 分引擎明细**实时统计任务数、执行步数、新增输入、缓存命中读取、累计输出与参考估算费用（含缓存省费比例），清空历史任务也不会丢失统计账本；也可直接在对话里问 AI“今天用了多少 Token”。
-* **⚡ `cli_workspace_diff` 秒级只读验收工具**：0.1 秒直出工作区 `git status` + `diff --stat` + 统一 `git diff`（非 Git 目录自动优雅回退展示最近修改文件），让网页版或主模型精准审查每一行修改。
-* **↻ 监控面板一键续聊 & 复制结果**：已完成任务卡片支持点击 **「↻ 续聊」** 自动带入原 `sessionId`、引擎与目录原地追问；支持一键复制完整输出与任务完成轻提示音（顶栏 `🔔/🔇` 可静音）。
+为什么同一任务要坚持 **「单编译器同会话铁律」**，以及同样接 `DeepSeek` 等高性价比模型时该选哪款本地 CLI？以下是四款主流 CLI 挂载同一模型执行同等文件新建与运行校验的实测数据：
+
+| 本地 CLI | 单步系统提示词开销 | 典型完成耗时 | 缓存复用表现 | 选型定位与建议 |
+| :--- | :---: | :---: | :---: | :--- |
+| **DSH** | **~7.3k tokens** | **~9.5s** | **96%～98%**（长任务极稳） | **🌟 综合主力首选**：专为 DeepSeek 交错思考链打造，支持 `--patch` 动态切思考档位（`low`～`xhigh`），长链路重构缓存最省钱 |
+| **Pi** | **~4.8k tokens** | **~8.9s** | **65%～90%+** | **⚡ 极速轻量首选**：内置系统提示词包袱最小，适合追求极致响应速度的快速脚本与中小模块改动 |
+| **Claude Code** | ~36.3k tokens | ~11.6s | 视网关缓存支持 | **🧩 插件生态丰富**：适合重度依赖 `.claude` 技能/Hooks 体系的用户（系统提示词中等偏重） |
+| **Codex** | ~71.5k tokens | ~33.5s | ~75% | **🛡️ 强沙箱隔离**：内置插件提示词较重（首轮 ~71k tokens）且写文件经由 Shell 子进程，更推荐跑原生 GPT/Codex 模型而非第三方中转模型 |
+
+> 💡 **为什么不把同一个任务在每轮对话间动态切给不同编译器？**
+> 一旦中途换引擎或换模型，前面积累的数万字代码上下文 **KV 缓存瞬间清零（从 1 折缓存价退回 10 倍全价重算）**，且不同 CLI 的工具协议不互通极易引发文件踩踏。锁定单一本地执行官 + 遇硬骨头触发 `[ESCALATE_TO_MAIN]` 交回主脑亲自攻关，才是兼顾**智商上限**与**极致省钱**的最优解。
 
 ---
 
-## 三、新手上手指南 A：装进 Antigravity 2.0（1 分钟）
+## 三、核心功能与国内网络 / CC Switch 免踩坑黑科技
 
-前置要求：**Node.js >= 20**（纯原生 ESM，**无需 `npm install`**）。
+* **🖥️ 左侧导航栏全屏 MCP App + 右侧分栏双端同步**：原生集成 Antigravity `MCP App` 全局入口（左侧栏点 **「驭码」** 打开全屏指挥舱）与右侧分栏实时监控面板，并支持固定 Token 书签独立网页访问（`127.0.0.1:3890`）。
+* **🎛️ 全量模型零截断搜索 + 收藏置顶**：完整展开本机 `DSH`、`Pi`、`Codex`、`Claude`、`Gemini` 已配置的全部模型（不设 80 条截断），支持关键词秒筛、`★` 收藏置顶与自定义回车输入；`DSH` 原生支持 `--patch` 动态覆盖渠道、模型与思考档位（`off/low/medium/high/xhigh`）。
+* **🧠 Orchestrator 一主一从协同 + 遇难自动退回主脑**：默认锁定 **「单编译器同会话保缓存」**，支持同引擎内可选配置独立轻活子模型；内置 `[ESCALATE_TO_MAIN]` 遇难退回协议（`🙋 遇难退回`），本地模型连续 2 次卡壳自动停手保持代码干净，交回主脑亲自兜底。
+* **🌐 国内代理 & Cloudflare 防断流自愈**：
+  * 自动为 Node.js 22/24 子进程注入 `NODE_USE_ENV_PROXY=1`（解决新版 Node 内置 `fetch/undici` 默认无视 `HTTP_PROXY` 裸连 Cloudflare 导致频繁 `Connection error. / ECONNRESET` 的顽疾，同时自动保护 `localhost/127.0.0.1` 本地回环）；
+  * 自动将 Windows `ALL_PROXY=socks5://` 归一为 HTTP 代理；
+  * 内置 **>250 行大文件分步 `write` + `edit` 防超时规范**，偶发网关 `502/503/ECONNRESET` 时自动带原 `sessionId` 断点续跑（同时智能排除 `401/402/403/404` 致命错误，绝不空耗重试）。
+* **🔧 CC Switch / NewAPI / OneAPI 零配置排雷**：
+  * **Claude Code `/v1/v1/messages` 404 自动修剪**：当检测到 `~/.claude/settings.json` 中 `ANTHROPIC_BASE_URL` 误带 OpenAI 风格的 `/v1` 尾缀时，自动通过临时 `--settings` 无感去尾缀（全程不读取、不触碰任何 API Key / Auth Token），并自动剥离 `[1m]` 模型后缀；
+  * **第三方模型防虚高计费**：自动屏蔽 Claude Code 对未知第三方模型按官方 Opus（$5/M）虚算 18 倍的假账单，改按真实模型费率精准记账。
+* **📁 弹窗选工作区 + 🌐 零黑框网页桥 + 🚀 防拦截开机静默自启**：内置原生文件夹选择框、一键导出 `.md` 网页协作指令，以及基于 `HKCU\Run` + `conhost --headless` 的 Windows 无黑框开机自启（彻底规避火绒 / Windows Defender 对启动目录 `.vbs` 脚本的拦截报错）。
+* **📊 永久 Token 与缓存省费统计看板 + ⚡ `cli_workspace_diff` 秒级只读验收**：按**今日 / 历史累计 / 分引擎明细**永久记账（清空任务列表不丢账本），0.1 秒直出工作区 `git status` + `git diff` 供主脑逐行审查。
+
+---
+
+## 四、新手上手指南 A：装进 Antigravity 2.0（1 分钟）
+
+前置要求：**Node.js >= 20**（纯原生 ESM，**零 `node_modules`，无需 `npm install`**）。
 
 ### Windows（PowerShell）
 ```powershell
@@ -68,9 +116,9 @@ bash ./install.sh
 
 ---
 
-## 四、新手上手指南 B：接网页版 Gemini / ChatGPT / Claude（保姆级 4 步）
+## 五、新手上手指南 B：接网页版 Gemini / ChatGPT / Claude（保姆级 4 步）
 
-> 适用场景：客户端 API 额度用完，或者想直接白嫖 **ChatGPT Plus / Gemini Pro / Claude Pro 网页版会员额度**指挥本机写代码，**不扒 Cookie、不碰逆向，全程在你真实 Chrome 浏览器里运行，安全稳定**。
+> 适用场景：客户端 API 额度用完，或者想直接复用 **ChatGPT Plus / Gemini Advanced / Claude Pro 网页版会员额度**指挥本机写代码，**不扒 Cookie、不碰逆向，全程在你真实浏览器里运行，安全稳定**。
 
 ### 第 1 步：安装配套浏览器扩展（强烈推荐 `MCP-SuperAssistant-G`）
 
@@ -120,9 +168,9 @@ bash ./install.sh
 
 ---
 
-## 五、新手上手指南 C：接入 Muse Code / Cursor / Windsurf / Claude Desktop
+## 六、新手上手指南 C：接入 Muse Code / Cursor / Windsurf / Claude Desktop
 
-只要目标客户端支持标准 **MCP (`stdio`)**，在它的 MCP 配置文件里加上这一段即可复用全部 5 个工具（把路径换成你本机 `agy-cli-bridge` 的实际路径）：
+只要目标客户端支持标准 **MCP (`stdio`)**，在它的 MCP 配置文件里加上这一段即可复用全部工具（把路径换成你本机 `agy-cli-bridge` 的实际路径）：
 
 ```json
 {
@@ -138,19 +186,19 @@ bash ./install.sh
 
 ---
 
-## 六、常见排查与自检
+## 七、常见排查与自检
 
 * **网页版回复“我看不到你电脑文件 / 未挂载工具”？**
-  检查两点：① 本机 `start-web-mcp` 终端窗口是否开着且插件右上角是绿色 `Connected`；② **新对话第一句是否点亮了输入框旁边的 `[ MCP ]` 按钮**（只有点亮挂载后，插件才会把工具说明发给网页模型）。
+  检查两点：① 本机 `start-web-mcp` 或面板 `🌐 网页桥` 是否已开启且浏览器扩展显示绿色已连接；② **新对话第一句是否挂载了 `[ MCP ]` / 自定义指令**。
 * **网页版执行完工具后停在 `➔ Insert` 按钮不动？**
-  点击输入框里的 `[ MCP ]` 按钮，把 **`Auto Insert`** 和 **`Auto Submit`** 开关打开即可全自动接力。
+  在扩展设置中把 **`Auto Insert`（自动插入）** 和 **`Auto Submit`（自动提交）** 开关打开即可全自动接力。
 * **DSH 提示 headless 未配置模型？**
   如果你已在 `dsh web` 或桌面端配过模型，点击监控面板右上角 **「↻ 同步」**（或跑安装脚本自动同步），即可安全复用路由与凭证库，**全程不读取/不导出任何明文 API Key**，覆写自定义配置前自动保留 `.bak` 备份。
 * **如何自检本机插件是否完整健康？**
   ```bash
   node scripts/self-test.mjs
   ```
-  看到 `[PASS] agy-cli-bridge self-test suite passed (21/21 suites green, ...)!` 即表示双协议 MCP 解析、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、代理自愈、断流自动续跑、开机自启防拦截、Git 验收与智能协同路由全部正常。
+  看到 `[PASS] agy-cli-bridge self-test suite passed (22/22 suites green, ...)!` 即表示双协议 MCP 解析、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、`NODE_USE_ENV_PROXY` 代理自愈、Claude BaseURL 自动修剪、断流自动续跑、开机自启防拦截、Git 验收与智能协同路由全部正常。
 
 ---
 
