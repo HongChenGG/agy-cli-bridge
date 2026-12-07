@@ -63,8 +63,8 @@ bash ./install.sh
 ```
 
 安装完成后重启 Antigravity（或在「插件」页确认 **驭码 CodePilot** 已开启）：
-1. 点击右侧辅助栏 **`+`** 打开 **`驭码`** 面板，即可看到 Token 统计看板、6 大引擎状态与实时任务进度；
-2. 以后直接正常提需求，主模型会自动分析拆解 → 调用 `cli_worker_run` 派给本机默认 CLI（如 `dsh`）干活 → 调用 `cli_workspace_diff` 复核验收。
+1. 在**左侧主导航栏**直接点击 **「驭码」**（打开宽屏全页指挥舱），或点击右侧辅助栏 **`+`** 打开 **`驭码`** 分栏，即可查看 Token 统计看板、6 大引擎状态与全量模型列表；
+2. 以后直接正常提需求，主模型会自动按「Orchestrator 主从协同」分析拆解 → 调用 `cli_worker_run` 派给唯一本地执行官（如 `dsh`）全程同会话执行 → 调用 `cli_workspace_diff` 复核验收（遇难自动由主脑接管兜底）。
 
 ---
 
@@ -72,36 +72,47 @@ bash ./install.sh
 
 > 适用场景：客户端 API 额度用完，或者想直接白嫖 **ChatGPT Plus / Gemini Pro / Claude Pro 网页版会员额度**指挥本机写代码，**不扒 Cookie、不碰逆向，全程在你真实 Chrome 浏览器里运行，安全稳定**。
 
-### 第 1 步：安装浏览器扩展（注意不是手机商店！）
-用电脑的 Chrome / Edge 打开下方 **Chrome 应用商店直达链接**，点击 **「添加至 Chrome」**：
-👉 https://chromewebstore.google.com/detail/mcp-superassistant/kngiafgkdnlkgmefdafaibkibegkcaef
+### 第 1 步：安装配套浏览器扩展（强烈推荐 `MCP-SuperAssistant-G`）
 
-*(⚠️ 注意：是电脑浏览器的 **Chrome Web Store**，不要去 Google Play 手机应用商店搜。)*
+* **🌟 首选推荐：`MCP-SuperAssistant-G`（专为中文网页端深度优化版）**
+  相比商店原版，专门修复了**中文版 Gemini 富文本编辑器自动回车提交失效**的问题，新增 **>60s 长耗时本地 CLI 防断连、全中文界面、以及 `.md` 自定义指令文件一键导入**：
+  * 项目仓库：https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G
+  * 最新版本页：https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases/latest
+  * **Chrome / Edge 扩展包直链下载（`v0.2.7`）**：
+    👉 https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G/releases/download/v0.2.7/mcp-superassistant-g-v0.2.7-chrome.zip
+  * **30 秒安装步骤**：
+    1. 下载上方 `.zip` 压缩包并解压到一个固定文件夹；
+    2. 电脑 Chrome / Edge 地址栏输入 `chrome://extensions`（或 `edge://extensions`），打开右上角 **「开发者模式」**；
+    3. *(若此前装过商店旧版 `MCP SuperAssistant`，请先将旧版开关关掉)* 点击左上角 **「加载已解压的扩展程序」**，选中刚才解压出来的文件夹即可。
 
-### 第 2 步：启动本机桥接器 + 监控面板
-* **Windows 最简单做法**：直接把你的**项目文件夹用鼠标拖到 `start-web-mcp.cmd` 图标上松手**（或直接双击 `start-web-mcp.cmd`，它会自动记住上次用过的目录）！
-  窗口会自动拉起两项服务（窗口保持打开别关）：
-  * 网页端连接地址：`http://localhost:3006/sse`
-  * 自动在浏览器弹出实时监控面板：`http://127.0.0.1:3890/?token=...`
-* **Windows 命令行（支持同时挂载多个项目目录）**：
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File .\start-web-mcp.ps1 -Workspace "D:\ProjectA","D:\ProjectB" -Open
-  ```
-* **macOS / Linux**：
-  ```bash
-  bash ./start-web-mcp.sh --workspace /path/to/your-project --open
-  ```
+* **备选方案：Chrome 商店原版 `MCP SuperAssistant`**
+  * 商店直达：https://chromewebstore.google.com/detail/mcp-superassistant/kngiafgkdnlkgmefdafaibkibegkcaef *(注：原版在中文界面 Gemini 网页上可能需手按一次回车发送工具结果，建议优先用上面的 `MCP-SuperAssistant-G`)*。
 
-### 第 3 步：在网页版里点亮连接与自动执行（首次配一次即可）
+### 第 2 步：启动本机桥接器 + 监控面板（支持免开 IDE 开机静默自启）
+* **最省心方式（零黑框可视化启停 & 开机自启）**：
+  1. 在驭码面板点 **「📂 浏览选目录」**（或 **「＋ 桌面」**）添加要授权读写的文件夹；
+  2. 点击面板顶栏 **「🌐 网页桥」** 即可后台无黑框拉起 `http://localhost:3006/sse`；
+  3. 点击顶栏 **「🚀 自启」**（变为绿色 `🚀 已自启`），以后电脑开机自动在后台静默启动 `3006` 网页桥与 `3890` 控制面板（**完全不需要打开 Antigravity**，`http://127.0.0.1:3890/?token=...` 令牌本机永久固定，可直接收藏到浏览器书签）。
+* **脚本 / 命令行启动方式**：
+  * Windows：把项目文件夹拖到 `start-web-mcp.cmd` 图标上松手，或在任意终端运行 `agy-web-mcp`：
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File .\start-web-mcp.ps1 -Workspace "D:\ProjectA","D:\ProjectB" -Open
+    ```
+  * macOS / Linux：
+    ```bash
+    bash ./start-web-mcp.sh --workspace /path/to/your-project --open
+    ```
+
+### 第 3 步：导入协作指令并开启自动执行（首次配 10 秒永久生效）
 打开 **`https://gemini.google.com`** 或 **`https://chatgpt.com`** 或 **`https://claude.ai`**：
-1. **确认绿灯连接**：页面右侧 `MCP SuperAssistant` 面板顶部应显示绿色 **`● Connected`**，下面能看到 `cli-bridge (5/5)` 和 `filesystem (16/16)` 全部勾选。
-2. **开启全自动接力**：点击底部聊天输入框左边那个 **`[ MCP ]`** 胶囊按钮，把弹出的 **`Auto Execute`**、**`Auto Insert`**、**`Auto Submit`** 开关全部打开（右侧 `Settings` 里延迟保持默认 `2` 秒即可，模拟正常人节奏更稳）。
-3. **粘贴“分工大脑”指令**：
-   * 在浏览器监控面板（`3890` 页面）右上角点一下 **「📋 指令」**；
-   * 切回网页端右侧栏的 **`Instructions`** 标签页 → 勾选 **`Custom Instructions`** 旁的 **`Enable`** → 点 **`Edit`** 粘贴保存。
+1. **确认绿灯连接**：页面右侧 `MCP SuperAssistant G` 顶部显示绿色 **`● 已连接`**，能看到 `cli-bridge` 和 `filesystem` 工具列表。
+2. **一键导入“主从协同”指令**：
+   * 在驭码面板顶栏点击 **「⬇ 导出.md」** 下载 `agy-codepilot-instructions.md`（原版插件可点 **「📋 指令」** 复制）；
+   * 在网页右侧扩展栏切到 **「指令 (Instructions)」** 标签页 → 点 **「导入」** 选中刚下载的 `.md` 文件 → **勾选开启「自定义指令 · ☑ 启用」**。
+3. **确认自动接力已开启**：在右侧 **「设置 (Settings)」**（或底部 `[ MCP ]` 菜单）中确认 **自动插入 / 自动提交 / 自动执行** 处于开启状态。
 
 ### 第 4 步：发一句话验货开干！
-新开一个对话（确认输入框里的 **`MCP`** 图标是点亮挂载状态），发一句：
+点击「发起新对话」，看到输入框上方自动挂出 **`☰ MCP指令`** 附件小卡片（约 0.5 秒）后，直接下发需求或测试：
 ```text
 调用 cli_list_engines 看看我本机有哪些编程引擎，以及今天用了多少 Token
 ```
@@ -139,7 +150,7 @@ bash ./install.sh
   ```bash
   node scripts/self-test.mjs
   ```
-  看到 `[PASS] agy-cli-bridge self-test suite passed (17/17 suites green, ...)!` 即表示双协议 MCP 解析、前后端语法、安全鉴权、`.bak` 防丢账本、零黑框闪屏直连、Git 验收、多引擎选模型与智能分级路由全部正常。
+  看到 `[PASS] agy-cli-bridge self-test suite passed (20/20 suites green, ...)!` 即表示双协议 MCP 解析、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、代理自愈、断流自动续跑、Git 验收与智能协同路由全部正常。
 
 ---
 
