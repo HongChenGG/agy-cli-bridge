@@ -10,7 +10,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSpawnSpec, killProcessTree } from '../lib/adapters.mjs';
@@ -27,6 +27,7 @@ function parseArgs(argv, dataDir) {
   let monitorPort = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890);
   let dryRun = false;
   let openBrowser = false;
+  let useSaved = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -48,6 +49,8 @@ function parseArgs(argv, dataDir) {
       monitorPort = Number(argv[++i]) || 3890;
     } else if (arg === '--no-monitor') {
       monitorPort = 0;
+    } else if (arg === '--use-saved') {
+      useSaved = true;
     } else if (arg === '--open') {
       openBrowser = true;
     } else if (arg === '--dry-run') {
@@ -71,11 +74,12 @@ function parseArgs(argv, dataDir) {
 
   let validWorkspaces = dedupValid(workspaces);
   if (validWorkspaces.length === 0) {
-    // Reuse last saved workspaces if launched by double-clicking from inside the plugin folder
+    // Reuse last saved workspaces if launched with --use-saved or from inside the plugin folder
     const saved = readSettings(dataDir).lastWorkspaces || [];
     const cwd = process.cwd();
     const isInsidePlugin = cwd.toLowerCase() === PLUGIN_ROOT.toLowerCase();
-    validWorkspaces = isInsidePlugin && saved.length > 0 ? dedupValid(saved) : dedupValid([cwd]);
+    validWorkspaces = (useSaved || isInsidePlugin) && saved.length > 0 ? dedupValid(saved) : dedupValid([cwd]);
+    if (validWorkspaces.length === 0 && saved.length > 0) validWorkspaces = dedupValid(saved);
     if (validWorkspaces.length === 0) validWorkspaces = [cwd];
   }
 
@@ -136,7 +140,8 @@ async function main() {
         command: process.execPath,
         args: [MCP_SCRIPT],
         env: {
-          AGY_CLI_BRIDGE_DATA_DIR: dataDir
+          AGY_CLI_BRIDGE_DATA_DIR: dataDir,
+          AGY_WEB_MCP_MODE: '1'
         }
       }
     }
@@ -181,6 +186,7 @@ async function main() {
   const spec = npx.directNode
     ? { command: npx.command, args: proxyArgs, useShell: false, verbatimArgs: false }
     : buildSpawnSpec(npx.command, proxyArgs);
+  const bridgeStateFile = join(dataDir, 'web-bridge.json');
   const child = spawn(spec.command, spec.args, {
     cwd: opts.workspaces[0],
     shell: spec.useShell,
@@ -189,10 +195,23 @@ async function main() {
     stdio: 'inherit'
   });
 
+  if (child.pid) {
+    try {
+      writeFileSync(bridgeStateFile, JSON.stringify({
+        pid: child.pid,
+        launcherPid: process.pid,
+        port: opts.proxyPort,
+        workspaces: opts.workspaces,
+        startedAt: Date.now()
+      }, null, 2), 'utf8');
+    } catch {}
+  }
+
   let exiting = false;
   const cleanup = async (code = 0) => {
     if (exiting) return;
     exiting = true;
+    try { unlinkSync(bridgeStateFile); } catch {}
     try {
       if (child.pid) killProcessTree(child.pid);
       else child.kill('SIGTERM');

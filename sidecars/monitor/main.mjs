@@ -1,12 +1,192 @@
+import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { syncDshHeadlessConfig } from '../../lib/adapters.mjs';
+import { findBinaryOnPath, killProcessTree, syncDshHeadlessConfig } from '../../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../../lib/runner.mjs';
-import { clearFinishedTasks, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
+import { clearFinishedTasks, isProcessAlive, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
+
+const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const WEB_LAUNCHER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs');
+
+function getWindowsStartupVbsPath() {
+  if (process.platform !== 'win32') return '';
+  const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+  return join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'agy-cli-bridge-web.vbs');
+}
+
+function isAutoStartEnabled() {
+  const p = getWindowsStartupVbsPath();
+  return Boolean(p && existsSync(p));
+}
+
+function setAutoStartEnabled(enabled) {
+  const vbsPath = getWindowsStartupVbsPath();
+  if (!vbsPath) {
+    return { ok: false, error: '当前系统暂不支持 Windows Startup 快捷自启' };
+  }
+  if (!enabled) {
+    try {
+      if (existsSync(vbsPath)) unlinkSync(vbsPath);
+    } catch (err) {
+      return { ok: false, error: err?.message || '移除自启脚本失败' };
+    }
+    return { ok: true, autoStart: false };
+  }
+  try {
+    mkdirSync(dirname(vbsPath), { recursive: true });
+    const nodeBin = findBinaryOnPath('node') || process.execPath;
+    const escVbs = s => String(s || '').replace(/"/g, '""');
+    const vbsContent = [
+      'Set WshShell = CreateObject("WScript.Shell")',
+      `WshShell.Run """${escVbs(nodeBin)}"" ""${escVbs(WEB_LAUNCHER_SCRIPT)}"" --use-saved", 0, False`,
+      ''
+    ].join('\r\n');
+    writeFileSync(vbsPath, vbsContent, 'utf8');
+    return { ok: true, autoStart: true, path: vbsPath };
+  } catch (err) {
+    return { ok: false, error: err?.message || '写入自启脚本失败' };
+  }
+}
+
+function inspectWebBridge(dataDir) {
+  const stateFile = join(dataDir, 'web-bridge.json');
+  if (!existsSync(stateFile)) return { running: false, port: 3006, workspaces: [] };
+  try {
+    const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
+    const pid = Number(parsed?.pid) || 0;
+    const launcherPid = Number(parsed?.launcherPid) || 0;
+    const alive = (pid > 0 && isProcessAlive(pid)) || (launcherPid > 0 && isProcessAlive(launcherPid));
+    if (!alive) {
+      try { unlinkSync(stateFile); } catch {}
+      return { running: false, port: 3006, workspaces: [] };
+    }
+    return {
+      running: true,
+      pid: pid || launcherPid,
+      launcherPid,
+      port: Number(parsed?.port) || 3006,
+      workspaces: Array.isArray(parsed?.workspaces) ? parsed.workspaces : [],
+      startedAt: Number(parsed?.startedAt) || 0
+    };
+  } catch {
+    return { running: false, port: 3006, workspaces: [] };
+  }
+}
+
+function stopWebBridge(dataDir) {
+  const stateFile = join(dataDir, 'web-bridge.json');
+  const cur = inspectWebBridge(dataDir);
+  if (cur.launcherPid) killProcessTree(cur.launcherPid);
+  if (cur.pid && cur.pid !== cur.launcherPid) killProcessTree(cur.pid);
+  try { unlinkSync(stateFile); } catch {}
+  return { running: false, port: 3006, workspaces: [] };
+}
+
+function pickFolderNativeDialog() {
+  return new Promise(resolvePick => {
+    if (process.platform === 'win32') {
+      const psScript = [
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+        '$dlg.Description = "选择要挂载给 驭码 / 网页版 AI 的工作区文件夹"',
+        '$dlg.ShowNewFolderButton = $true',
+        '$top = New-Object System.Windows.Forms.Form',
+        '$top.TopMost = $true',
+        'if ($dlg.ShowDialog($top) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }',
+        '$top.Dispose()'
+      ].join('; ');
+      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      let out = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', d => { out += d; });
+      child.once('error', () => resolvePick(''));
+      child.once('close', () => resolvePick(out.trim()));
+      return;
+    }
+    if (process.platform === 'darwin') {
+      const child = spawn('osascript', ['-e', 'POSIX path of (choose folder with prompt "选择工作区文件夹")'], {
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      let out = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', d => { out += d; });
+      child.once('error', () => resolvePick(''));
+      child.once('close', () => resolvePick(out.trim()));
+      return;
+    }
+    resolvePick('');
+  });
+}
+
+function parseWorkspaceList(raw, fallbackList = []) {
+  const items = [];
+  if (Array.isArray(raw)) {
+    for (const r of raw) {
+      if (typeof r === 'string') {
+        for (const part of r.split(/[;\r\n]+/)) {
+          if (part.trim()) items.push(part.trim());
+        }
+      }
+    }
+  } else if (typeof raw === 'string' && raw.trim()) {
+    for (const part of raw.split(/[;\r\n]+/)) {
+      if (part.trim()) items.push(part.trim());
+    }
+  }
+  const source = items.length ? items : (Array.isArray(fallbackList) ? fallbackList : []);
+  const valid = [];
+  for (const p of source) {
+    try {
+      const abs = resolve(String(p).trim());
+      if (existsSync(abs) && statSync(abs).isDirectory() && !valid.includes(abs)) {
+        valid.push(abs);
+      }
+    } catch {}
+  }
+  return valid;
+}
+
+async function startWebBridge(targetWorkspaces, dataDir) {
+  const dirs = Array.isArray(targetWorkspaces) ? targetWorkspaces : [targetWorkspaces];
+  stopWebBridge(dataDir);
+  const nodeBin = findBinaryOnPath('node') || process.execPath;
+  const isNodeExe = /^node(?:\.exe)?$/i.test(nodeBin.split(/[\\/]/).pop() || '');
+  const launcherArgs = [WEB_LAUNCHER_SCRIPT, '--no-monitor'];
+  for (const d of dirs) launcherArgs.push('--workspace', d);
+  const child = spawn(nodeBin, launcherArgs, {
+    cwd: dirs[0],
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      ...(isNodeExe ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
+      AGY_CLI_BRIDGE_DATA_DIR: dataDir
+    }
+  });
+  child.unref?.();
+  for (let i = 0; i < 12; i++) {
+    await new Promise(r => setTimeout(r, 100));
+    const snap = inspectWebBridge(dataDir);
+    if (snap.running) return snap;
+  }
+  return {
+    running: Boolean(child.pid && isProcessAlive(child.pid)),
+    pid: child.pid || 0,
+    launcherPid: child.pid || 0,
+    port: 3006,
+    workspaces: dirs,
+    startedAt: Date.now()
+  };
+}
 
 function findPreloadJs(env = process.env) {
   const candidates = [
@@ -412,6 +592,220 @@ function renderHtml() {
     text-overflow: ellipsis;
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   }
+  .eng-meta.custom {
+    color: #dffaff;
+  }
+  .icon-btn.bridge-on {
+    background: rgba(52, 211, 153, 0.16);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #a7f3d0;
+  }
+
+  /* Smart Routing & Model Config Bar */
+  .routing-card {
+    padding: 8px 11px;
+    border-radius: var(--radius);
+    background: linear-gradient(155deg, rgba(18, 24, 38, 0.88), rgba(12, 16, 26, 0.86));
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .routing-desc {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+  .routing-slots {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.07);
+  }
+  .routing-slots[hidden] { display: none; }
+  .slot-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+    min-width: 0;
+  }
+  .slot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 10.5px;
+    color: var(--text-dim);
+    font-weight: 600;
+  }
+  .slot-sub-tag {
+    font-size: 9.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .esc-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    color: #fde68a;
+    background: rgba(251, 191, 36, 0.16);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    flex: 0 0 auto;
+  }
+
+  .model-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 9px;
+    border-radius: 10px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+  }
+  .mbar-eng-sel, .mbar-effort-sel {
+    height: 27px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: rgba(8, 10, 16, 0.9);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 7px;
+    outline: none;
+    flex: 0 0 auto;
+  }
+  .mbar-combo {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .mbar-input {
+    width: 100%;
+    height: 27px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: rgba(8, 10, 16, 0.88);
+    color: var(--text);
+    padding: 0 9px;
+    font-size: 11.5px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    outline: none;
+  }
+  .mbar-input:focus {
+    border-color: rgba(56, 232, 255, 0.58);
+  }
+  .mbar-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    max-height: 330px;
+    overflow-y: auto;
+    border-radius: 9px;
+    background: #101522;
+    border: 1px solid rgba(56, 232, 255, 0.38);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+    z-index: 40;
+    padding: 4px;
+  }
+  .mbar-menu[hidden] { display: none; }
+  .mbar-group {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    padding: 4px 7px 2px;
+    letter-spacing: 0.3px;
+  }
+  .mbar-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 7px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .mbar-opt:hover, .mbar-opt.sel {
+    background: rgba(56, 232, 255, 0.13);
+    color: var(--text);
+  }
+  .mbar-opt-lbl {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .mbar-star {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 0 3px;
+    flex: 0 0 auto;
+  }
+  .mbar-star.on { color: #fbbf24; }
+  .mbar-star:hover { transform: scale(1.15); }
+
+  .ws-card {
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ws-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .ws-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2.5px 7px;
+    border-radius: 6px;
+    background: rgba(56, 232, 255, 0.09);
+    border: 1px solid rgba(56, 232, 255, 0.28);
+    color: #d7f8ff;
+    font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    max-width: 100%;
+  }
+  .ws-chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 240px;
+  }
+  .ws-chip-del {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+    padding: 0 1px;
+  }
+  .ws-chip-del:hover { color: var(--err); }
+  .ws-add-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
 
   /* Banner */
   .banner {
@@ -813,7 +1207,10 @@ function renderHtml() {
     </div>
     <div class="actions">
       <button class="icon-btn primary" id="toggle-compose-btn" title="快速发起任务">＋ 派发</button>
+      <button class="icon-btn" id="web-bridge-btn" title="一键启动/停止网页版 Gemini/ChatGPT 本地 3006 桥接服务">🌐 网页桥</button>
+      <button class="icon-btn" id="autostart-btn" hidden title="开机无黑框静默自启本地 3006 网页桥服务">🚀 自启</button>
       <button class="icon-btn" id="copy-web-prompt-btn" title="复制给网页版 Gemini / ChatGPT 的最佳分工指令">📋 指令</button>
+      <button class="icon-btn" id="export-web-prompt-btn" title="导出 .md 指令文件（可在 MCP-SuperAssistant-G 点「导入」一键加载）">⬇ 导出.md</button>
       <button class="icon-btn" id="sound-btn" title="后台任务完成时播放轻提示音">🔔</button>
       <button class="icon-btn" id="sync-dsh-btn" title="同步 DSH 桌面配置到 headless">↻ 同步</button>
       <button class="icon-btn" id="clear-btn" title="清空已完成的历史记录（不清除累计 Token 统计）">清空</button>
@@ -839,7 +1236,68 @@ function renderHtml() {
     <div class="eng-breakdown" id="eng-breakdown" hidden></div>
   </section>
 
+  <section class="routing-card" id="routing-card">
+    <div class="stats-head">
+      <div class="stats-title">🧠 协同模式 <span class="count-badge" id="routing-badge">主从协同</span></div>
+      <div class="stats-controls" id="routing-modes">
+        <button class="mini-btn on" data-rmode="smart" title="Orchestrator 一主一从：高难核心/单文件归主脑亲写，工程编码统一交单一本地执行官全程同会话完成">🎯 主从协同</button>
+        <button class="mini-btn" data-rmode="delegate" title="主脑只做蓝图规划和 diff 验收，编码全程交本地默认执行官">⚡ 省额全派</button>
+        <button class="mini-btn" data-rmode="manual" title="平时全部由主脑亲自写，仅点名时调用本地 CLI">✋ 仅手动</button>
+        <button class="mini-btn on" id="toggle-escalate-btn" title="开启后：本地模型遇到硬骨头会主动举手 [ESCALATE_TO_MAIN] 交回主脑（如 Gemini 4 Carbon）亲自兜底解决">🙋 遇难退回</button>
+      </div>
+    </div>
+    <div class="routing-desc" id="routing-desc">主脑规划攻坚 · 单一本地执行官连续缓存干活 · 干不了自动退回主脑</div>
+    <div class="routing-slots" id="routing-slots">
+      <div class="slot-box" title="当前执行官的主力模型（支持搜索全部本地模型或输入自定义模型回车；默认跟随下方引擎默认模型）">
+        <div class="slot-head"><span>🛠️ 主力执行模型</span><span class="slot-sub-tag" id="slot-heavy-eng-tag">DSH · 同会话保缓存</span></div>
+        <div class="mbar-combo" id="slot-heavy-combo">
+          <input id="slot-heavy-input" class="mbar-input" style="height:25px;font-size:11px;" autocomplete="off" placeholder="↺ 跟随默认模型（点击搜全量模型或自定义）..." />
+          <div class="mbar-menu" id="slot-heavy-menu" hidden></div>
+        </div>
+      </div>
+      <div class="slot-box" title="默认不拆分（推荐）：同一任务绝不混用两个编译器，全程复用同一缓存！仅当你想让完全独立的单次小杂活改用同引擎下的轻量模型时才需选择">
+        <div class="slot-head"><span>⚡ 独立轻活子模型</span><span class="slot-sub-tag" id="slot-fast-eng-tag">同引擎 · 默认不拆分</span></div>
+        <div class="mbar-combo" id="slot-fast-combo">
+          <input id="slot-fast-input" class="mbar-input" style="height:25px;font-size:11px;" autocomplete="off" placeholder="↺ 不拆分 · 跟随主力模型保缓存（推荐）" />
+          <div class="mbar-menu" id="slot-fast-menu" hidden></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="engine-grid" id="engine-grid"></section>
+
+  <section class="model-bar" id="model-bar">
+    <select id="mbar-eng" class="mbar-eng-sel" title="选择要配置默认模型的引擎"></select>
+    <div class="mbar-combo" id="mbar-combo">
+      <input id="mbar-input" class="mbar-input" autocomplete="off" placeholder="点击搜索或输入模型名（留空跟随默认）..." />
+      <div class="mbar-menu" id="mbar-menu" hidden></div>
+    </div>
+    <select id="mbar-effort" class="mbar-effort-sel" title="DSH 推理思考强度">
+      <option value="">思考: 默认</option>
+      <option value="off">思考: 关</option>
+      <option value="low">思考: 低</option>
+      <option value="medium">思考: 中</option>
+      <option value="high">思考: 高</option>
+      <option value="xhigh">思考: 极高</option>
+    </select>
+    <button class="mini-btn" id="mbar-reset" hidden title="恢复该引擎原生默认模型">↺ 默认</button>
+  </section>
+
+  <section class="ws-card" id="ws-bar">
+    <div class="stats-head">
+      <div class="stats-title" title="网页版 Gemini/ChatGPT 文件工具允许直接读写的文件夹，以及派发任务的默认工作区">📁 工作区目录 <span class="count-badge" id="ws-count">0</span></div>
+      <div class="stats-controls">
+        <button class="mini-btn on" id="ws-browse-btn" title="弹出系统文件夹窗口，点选任意项目文件夹直接挂载">📂 浏览选目录</button>
+        <button class="mini-btn" id="ws-add-desktop" title="一键把系统桌面加入允许读写目录">＋ 桌面</button>
+      </div>
+    </div>
+    <div class="ws-chips" id="ws-chips"></div>
+    <div class="ws-add-row">
+      <input id="ws-input" class="mbar-input" style="flex:1 1 auto;height:25px;font-size:11px;" placeholder="也可直接粘贴文件夹路径按回车添加（支持同时挂多个项目）..." />
+      <button class="mini-btn" id="ws-apply-btn" title="添加输入框里的目录并同步挂载">添加</button>
+    </div>
+  </section>
 
   <div class="banner" id="auth-banner" hidden style="background:rgba(251,113,133,0.12);border-color:rgba(251,113,133,0.38);color:#fecdd3;">
     <span>独立安全模式：请使用终端输出的完整 <code>?token=...</code> 链接打开，或粘贴访问令牌：</span>
@@ -880,7 +1338,8 @@ function renderHtml() {
       </div>
       <div class="field">
         <label>模型覆盖 (可选)</label>
-        <input id="c-model" placeholder="留空使用默认，如 deepseek-v4.1-flash" />
+        <input id="c-model" list="c-model-list" placeholder="留空使用面板配置的默认模型" />
+        <datalist id="c-model-list"></datalist>
       </div>
     </div>
     <div class="field">
@@ -974,6 +1433,9 @@ function renderHtml() {
   let expandedId = '';
   let toastTimer = null;
   let lastEnginesSig = '';
+  let lastRoutingSig = '';
+  let lastModelBarSig = '';
+  let lastWsBarSig = '';
   let lastStatsSig = '';
   let lastTasksSig = '';
   let lastActiveCount = -1;
@@ -981,6 +1443,9 @@ function renderHtml() {
   let submittingRun = false;
   let resetConfirmTimer = null;
   let resetConfirmArmed = false;
+  let selectedCfgEngine = '';
+  let activeComboId = '';
+  let togglingBridge = false;
 
   const ENGINE_COLORS = { dsh: '#38e8ff', pi: '#f472b6', codex: '#34d399', claude: '#fb923c', opencode: '#a78bfa', gemini: '#60a5fa' };
   const WEB_AI_PROMPT = [
@@ -1220,34 +1685,177 @@ function renderHtml() {
       lastStatsSig = statsSig;
     }
 
+    // Web bridge & silent startup topbar buttons
+    const wb = state.webBridge || {};
+    const wbBtn = document.getElementById('web-bridge-btn');
+    if (wbBtn && !togglingBridge) {
+      wbBtn.classList.toggle('bridge-on', Boolean(wb.running));
+      wbBtn.textContent = wb.running ? ('🟢 ' + (wb.port || 3006)) : '🌐 网页桥';
+      wbBtn.title = wb.running
+        ? ('网页版桥接运行中: http://localhost:' + (wb.port || 3006) + '/sse\n目录: ' + ((wb.workspaces || []).join(', ') || '-') + '\n（点击可关闭服务）')
+        : '点击一键启动 http://localhost:3006/sse 网页版 Gemini/ChatGPT 桥接服务（无需开黑框终端）';
+    }
+    const autoBtn = document.getElementById('autostart-btn');
+    if (autoBtn) {
+      autoBtn.hidden = !wb.autoStartSupported;
+      autoBtn.classList.toggle('bridge-on', Boolean(wb.autoStart));
+      autoBtn.textContent = wb.autoStart ? '🚀 已自启' : '🚀 自启';
+      autoBtn.title = wb.autoStart
+        ? '已开启开机无黑框静默自启 3006 网页桥（点击取消开机自启）'
+        : '点击开启：以后电脑开机自动在后台静默启动 3006 网页桥，无需手动点启动';
+    }
+
+    // Orchestrator Smart Routing Card (Single-Compiler Continuity)
+    const routing = state.routing || {};
+    const rMode = settings.routingMode || 'smart';
+    const autoEsc = settings.autoEscalate !== false;
+    const installedEngines = Object.values(engines).filter(e => e.installed);
+    const defEngId = settings.defaultEngine || 'dsh';
+    const defEngObj = engines[defEngId] || {};
+    const defEngShort = (defEngObj.shortName || defEngId || 'DSH').toUpperCase();
+    const defBaseModel = settings.engineModels?.[defEngId] || defEngObj.nativeModel || defEngObj.model || defEngId;
+    const curHeavyModel = settings.heavyModel || '';
+    const curFastModel = settings.fastModel || '';
+    const routingSig = JSON.stringify({
+      rMode,
+      autoEsc,
+      def: defEngId,
+      defBaseModel,
+      curHeavyModel,
+      curFastModel,
+      summary: routing.summary || '',
+      inst: installedEngines.map(e => [e.id, e.model])
+    });
+    if (!activeComboId && (forceDom || routingSig !== lastRoutingSig)) {
+      const rBadge = document.getElementById('routing-badge');
+      const modeNames = { smart: '主从协同', delegate: '省额全派', manual: '仅手动' };
+      if (rBadge) rBadge.textContent = modeNames[rMode] || '主从协同';
+      document.querySelectorAll('#routing-modes [data-rmode]').forEach(btn => {
+        btn.classList.toggle('on', btn.dataset.rmode === rMode);
+      });
+      const escBtn = document.getElementById('toggle-escalate-btn');
+      if (escBtn) {
+        escBtn.classList.toggle('on', autoEsc);
+        escBtn.textContent = autoEsc ? '🙋 遇难退回' : '🙋 退回:关';
+      }
+      const rDesc = document.getElementById('routing-desc');
+      if (rDesc && routing.summary) rDesc.textContent = routing.summary;
+      const rSlots = document.getElementById('routing-slots');
+      if (rSlots) rSlots.hidden = rMode !== 'smart';
+
+      const heavyTag = document.getElementById('slot-heavy-eng-tag');
+      if (heavyTag) heavyTag.textContent = defEngShort + ' · 单编译器保缓存';
+      const fastTag = document.getElementById('slot-fast-eng-tag');
+      if (fastTag) fastTag.textContent = curFastModel ? (defEngShort + ' · 仅独立轻活') : '默认不拆分（推荐）';
+
+      const heavyInp = document.getElementById('slot-heavy-input');
+      if (heavyInp && document.activeElement !== heavyInp) {
+        heavyInp.value = curHeavyModel ? ('✦ ' + curHeavyModel) : ('跟随默认: ' + defBaseModel);
+      }
+      const fastInp = document.getElementById('slot-fast-input');
+      if (fastInp && document.activeElement !== fastInp) {
+        const effHeavy = curHeavyModel || defBaseModel;
+        fastInp.value = curFastModel ? ('✦ ' + curFastModel) : ('不拆分 · 同主力 (' + effHeavy + ')');
+      }
+      lastRoutingSig = routingSig;
+    }
+
     // Engines strip (only re-render when engine metadata or defaultEngine changes)
     const grid = document.getElementById('engine-grid');
     const cEngine = document.getElementById('c-engine');
     const enginesSig = JSON.stringify({
       def: settings.defaultEngine,
-      list: Object.values(engines).map(e => [e.id, e.installed, e.model, e.version, e.path])
+      list: Object.values(engines).map(e => [e.id, e.installed, e.model, e.configuredModel, e.version, e.path])
     });
     if (forceDom || enginesSig !== lastEnginesSig) {
       const prevSel = cEngine.value || settings.defaultEngine || 'dsh';
       grid.innerHTML = Object.values(engines).map(e => {
         const isActive = settings.defaultEngine === e.id;
         const cls = ['eng-card', e.installed ? 'installed' : 'disabled', isActive ? 'active' : ''].filter(Boolean).join(' ');
-        const sub = e.installed ? (e.model || e.version || '已安装') : '未安装';
-        return '<button class="' + cls + '" data-eng="' + esc(e.id) + '" style="--eng-color:' + esc(e.color) + '" title="' + esc(e.name + (e.path ? ('\n' + e.path) : '\n未在 PATH 中检测到')) + '">'
+        const hasCustom = Boolean(e.installed && e.configuredModel);
+        const sub = e.installed ? ((hasCustom ? '✦ ' : '') + (e.model || e.version || '已安装')) : '未安装';
+        const tip = e.name
+          + (e.path ? ('\n' + e.path) : '\n未在 PATH 中检测到')
+          + (e.configuredModel ? ('\n面板指定模型: ' + e.configuredModel) : '');
+        return '<button class="' + cls + '" data-eng="' + esc(e.id) + '" style="--eng-color:' + esc(e.color) + '" title="' + esc(tip) + '">'
           + '<div class="eng-top"><span class="eng-name"><span class="eng-dot"></span>' + esc(e.shortName) + '</span>'
           + (isActive ? '<span class="eng-default-tag">默认</span>' : '')
-          + '</div><div class="eng-meta">' + esc(sub) + '</div></button>';
+          + '</div><div class="eng-meta' + (hasCustom ? ' custom' : '') + '">' + esc(sub) + '</div></button>';
       }).join('');
 
       if (document.activeElement !== cEngine) {
-        const installedList = Object.values(engines).filter(e => e.installed);
-        cEngine.innerHTML = installedList.length
-          ? installedList
+        cEngine.innerHTML = installedEngines.length
+          ? installedEngines
               .map(e => '<option value="' + esc(e.id) + '"' + (e.id === prevSel ? ' selected' : '') + '>' + esc(e.shortName + ' — ' + (e.model || e.name)) + '</option>')
               .join('')
           : '<option value="" disabled selected>未检测到已安装的本地编程 CLI</option>';
+        refreshComposerDatalist();
       }
       lastEnginesSig = enginesSig;
+    }
+
+    // Per-engine model configuration bar
+    if (!selectedCfgEngine || !engines[selectedCfgEngine]?.installed) {
+      selectedCfgEngine = engines[settings.defaultEngine]?.installed
+        ? settings.defaultEngine
+        : (installedEngines[0]?.id || 'dsh');
+    }
+    const mbarEng = document.getElementById('mbar-eng');
+    const mbarInput = document.getElementById('mbar-input');
+    const mbarEffort = document.getElementById('mbar-effort');
+    const mbarReset = document.getElementById('mbar-reset');
+    const curCfgEng = engines[selectedCfgEngine] || {};
+    const curConfigured = (settings.engineModels && settings.engineModels[selectedCfgEngine]) || '';
+    const curEffort = settings.dshReasoningEffort || '';
+    const modelBarSig = JSON.stringify({
+      sel: selectedCfgEngine,
+      cfg: curConfigured,
+      eff: curEffort,
+      native: curCfgEng.nativeModel || curCfgEng.model || '',
+      cnt: (curCfgEng.availableModels || []).length,
+      inst: installedEngines.map(e => e.id)
+    });
+    if (!activeComboId && document.activeElement !== mbarInput && (forceDom || modelBarSig !== lastModelBarSig)) {
+      if (mbarEng && document.activeElement !== mbarEng) {
+        const listForCfg = installedEngines.length ? installedEngines : Object.values(engines);
+        mbarEng.innerHTML = listForCfg
+          .map(e => '<option value="' + esc(e.id) + '"' + (e.id === selectedCfgEngine ? ' selected' : '') + '>模型 · ' + esc(e.shortName) + '</option>')
+          .join('');
+      }
+      if (mbarInput) {
+        const nativeName = curCfgEng.nativeModel || curCfgEng.model || selectedCfgEngine;
+        mbarInput.value = curConfigured ? ('✦ ' + curConfigured) : ('默认: ' + nativeName);
+      }
+      if (mbarEffort) {
+        mbarEffort.hidden = selectedCfgEngine !== 'dsh';
+        if (document.activeElement !== mbarEffort) mbarEffort.value = curEffort;
+      }
+      if (mbarReset) {
+        mbarReset.hidden = !(curConfigured || (selectedCfgEngine === 'dsh' && curEffort));
+      }
+      lastModelBarSig = modelBarSig;
+    }
+
+    // Multi-workspace chips sync
+    const activeDirs = (wb.running && Array.isArray(wb.workspaces) && wb.workspaces.length)
+      ? wb.workspaces
+      : (Array.isArray(settings.lastWorkspaces) ? settings.lastWorkspaces : []);
+    const wsSig = JSON.stringify({ dirs: activeDirs, running: Boolean(wb.running) });
+    if (forceDom || wsSig !== lastWsBarSig) {
+      const wsCnt = document.getElementById('ws-count');
+      if (wsCnt) wsCnt.textContent = activeDirs.length + (wb.running ? ' · 已挂载' : ' · 待挂载');
+      const chipsEl = document.getElementById('ws-chips');
+      if (chipsEl) {
+        chipsEl.innerHTML = activeDirs.length
+          ? activeDirs.map(d => {
+              const short = d.split(/[\\/]/).filter(Boolean).slice(-2).join('\\') || d;
+              return '<span class="ws-chip" title="' + esc(d + '（点击复制路径）') + '" data-copy-ws="' + esc(d) + '">'
+                + '<span>' + esc(short) + '</span>'
+                + '<button type="button" class="ws-chip-del" data-del-ws="' + esc(d) + '" title="移除此目录">×</button></span>';
+            }).join('')
+          : '<span style="font-size:10.5px;color:var(--text-muted);">暂未挂载目录，点击右上角「📂 浏览选目录」或「＋ 桌面」一键添加</span>';
+      }
+      lastWsBarSig = wsSig;
     }
 
     const cwdEl = document.getElementById('c-cwd');
@@ -1293,6 +1901,7 @@ function renderHtml() {
         expandedId === t.id ? (t.timeline?.[t.timeline.length - 1]?.at || 0) : 0,
         expandedId === t.id ? (t.timeline?.[t.timeline.length - 1]?.text || '') : '',
         expandedId === t.id ? (t.finalText?.length || 0) : 0,
+        Boolean(t.escalated),
         t.error || ''
       ])
     });
@@ -1369,7 +1978,9 @@ function renderHtml() {
         + '<div class="status-ic">' + statusIcon(t.status) + '</div>'
         + '<div class="task-main">'
         + '<div class="task-title-line"><span class="task-role" title="' + esc(t.promptPreview || t.role) + '">' + esc(t.role) + '</span>'
-        + '<span class="eng-pill" style="color:' + col + '">' + esc((t.engine || '').toUpperCase()) + '</span></div>'
+        + '<span class="eng-pill" style="color:' + col + '">' + esc((t.engine || '').toUpperCase()) + '</span>'
+        + (t.escalated ? '<span class="esc-pill" title="本地模型遇到硬骨头，已请求交回主脑亲自处理">🙋 交回主脑</span>' : '')
+        + '</div>'
         + '<div class="task-sub"><span>' + esc(phaseLabel(t)) + '</span><span>·</span><span>' + fmtDuration(t.durationMs) + '</span></div>'
         + '</div>'
         + '<div class="task-right">'
@@ -1429,24 +2040,427 @@ function renderHtml() {
     await poll(true);
   });
 
-  document.getElementById('engine-grid').addEventListener('click', async e => {
-    const card = e.target.closest('.eng-card');
-    if (!card || card.classList.contains('disabled')) return;
-    const eng = card.dataset.eng;
+  async function saveSettingsPatch(patch, okMsg = '') {
     try {
       const res = await fetch(authUrl('/api/settings'), {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ defaultEngine: eng })
+        body: JSON.stringify(patch)
       });
       if (res.ok) {
-        showToast('默认执行引擎已切换为 ' + eng.toUpperCase());
+        const data = await res.json().catch(() => ({}));
+        if (state && data.settings) state.settings = data.settings;
+        if (okMsg) showToast(okMsg);
         await poll(true);
-      } else {
-        showToast('切换失败 (' + res.status + ')');
+        return true;
       }
+      showToast('保存设置失败 (' + res.status + ')');
     } catch {
       showToast('连接面板服务失败');
+    }
+    return false;
+  }
+
+  function refreshComposerDatalist() {
+    const dl = document.getElementById('c-model-list');
+    const cEng = document.getElementById('c-engine');
+    if (!dl || !cEng || !state?.engines) return;
+    const avail = state.engines[cEng.value]?.availableModels || [];
+    dl.innerHTML = avail.map(m => '<option value="' + esc(m.value) + '">' + esc(m.label || m.value) + '</option>').join('');
+  }
+  document.getElementById('c-engine')?.addEventListener('change', refreshComposerDatalist);
+
+  const comboControllers = [];
+
+  function closeAllCombos() {
+    if (!activeComboId) return;
+    activeComboId = '';
+    for (const c of comboControllers) {
+      if (c.menuEl) c.menuEl.hidden = true;
+    }
+    lastModelBarSig = '';
+    lastRoutingSig = '';
+    render(false);
+  }
+
+  function bindModelCombo({ comboId, inputId, menuId, getEngineId, getCurrentVal, getDefaultOptionLabel, onSelect }) {
+    const comboEl = document.getElementById(comboId);
+    const inputEl = document.getElementById(inputId);
+    const menuEl = document.getElementById(menuId);
+    if (!comboEl || !inputEl || !menuEl) return;
+
+    function renderMenu(queryText = '') {
+      if (!state) return;
+      const engId = getEngineId();
+      const engObj = state.engines?.[engId] || {};
+      const avail = Array.isArray(engObj.availableModels) ? engObj.availableModels : [];
+      const favList = Array.isArray(state.settings?.favoriteModels?.[engId]) ? state.settings.favoriteModels[engId] : [];
+      const favSet = new Set(favList);
+      const curVal = getCurrentVal() || '';
+      const q = String(queryText || '').trim().toLowerCase();
+
+      let html = '';
+      if (!q) {
+        html += '<div class="mbar-opt' + (!curVal ? ' sel' : '') + '" data-mval="">'
+          + '<span class="mbar-opt-lbl">' + esc(getDefaultOptionLabel(engObj, engId)) + '</span></div>';
+      } else {
+        const exactHit = avail.some(m => m.value.toLowerCase() === q || (m.model || '').toLowerCase() === q);
+        if (!exactHit) {
+          html += '<div class="mbar-opt" data-mval="' + esc(queryText.trim()) + '">'
+            + '<span class="mbar-opt-lbl">➕ 使用自定义模型: ' + esc(queryText.trim()) + '</span></div>';
+        }
+      }
+
+      const matchFn = item => !q
+        || item.value.toLowerCase().includes(q)
+        || (item.label || '').toLowerCase().includes(q);
+
+      const favItems = favList
+        .map(v => avail.find(a => a.value === v) || { value: v, label: v })
+        .filter(matchFn);
+
+      if (favItems.length) {
+        html += '<div class="mbar-group">⭐ 常用 / 收藏 (' + favItems.length + ')</div>';
+        for (const item of favItems) {
+          html += '<div class="mbar-opt' + (curVal === item.value ? ' sel' : '') + '" data-mval="' + esc(item.value) + '">'
+            + '<span class="mbar-opt-lbl" title="' + esc(item.value) + '">' + esc(item.label || item.value) + '</span>'
+            + '<button type="button" class="mbar-star on" data-star="' + esc(item.value) + '" title="取消收藏">★</button></div>';
+        }
+      }
+
+      const restItems = avail.filter(a => !favSet.has(a.value) && matchFn(a));
+      if (restItems.length) {
+        html += '<div class="mbar-group">全部本地可用模型 (' + restItems.length + ')</div>';
+        for (const item of restItems) {
+          html += '<div class="mbar-opt' + (curVal === item.value ? ' sel' : '') + '" data-mval="' + esc(item.value) + '">'
+            + '<span class="mbar-opt-lbl" title="' + esc(item.value) + '">' + esc(item.label || item.value) + '</span>'
+            + '<button type="button" class="mbar-star" data-star="' + esc(item.value) + '" title="收藏置顶">☆</button></div>';
+        }
+      } else if (!favItems.length && !q) {
+        html += '<div class="mbar-group">未扫描到预设列表，可直接输入模型名后按回车保存</div>';
+      }
+      menuEl.innerHTML = html;
+      menuEl.hidden = false;
+    }
+
+    inputEl.addEventListener('focus', () => {
+      for (const c of comboControllers) {
+        if (c.comboId !== comboId && c.menuEl) c.menuEl.hidden = true;
+      }
+      activeComboId = comboId;
+      const engId = getEngineId();
+      const cnt = state?.engines?.[engId]?.availableModels?.length || 0;
+      inputEl.value = '';
+      inputEl.placeholder = cnt
+        ? ('搜索全部 ' + cnt + ' 个本地模型，或输入自定义模型按回车…')
+        : '输入自定义模型名后按回车保存…';
+      renderMenu('');
+    });
+    inputEl.addEventListener('input', () => {
+      activeComboId = comboId;
+      renderMenu(inputEl.value);
+    });
+    inputEl.addEventListener('keydown', async e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        inputEl.blur();
+        closeAllCombos();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const raw = inputEl.value.trim();
+        const engId = getEngineId();
+        const avail = state?.engines?.[engId]?.availableModels || [];
+        const hit = avail.find(m => m.value.toLowerCase() === raw.toLowerCase() || (m.model || '').toLowerCase() === raw.toLowerCase());
+        const chosen = raw ? (hit ? hit.value : raw) : '';
+        inputEl.blur();
+        activeComboId = '';
+        menuEl.hidden = true;
+        await onSelect(chosen, engId);
+      }
+    });
+    menuEl.addEventListener('mousedown', e => {
+      e.preventDefault();
+    });
+    menuEl.addEventListener('click', async e => {
+      const starBtn = e.target.closest('[data-star]');
+      if (starBtn) {
+        e.stopPropagation();
+        const val = starBtn.dataset.star;
+        const engId = getEngineId();
+        const curFavs = Array.isArray(state?.settings?.favoriteModels?.[engId]) ? [...state.settings.favoriteModels[engId]] : [];
+        const nextFavs = curFavs.includes(val) ? curFavs.filter(x => x !== val) : [val, ...curFavs].slice(0, 12);
+        await saveSettingsPatch({ favoriteModels: { [engId]: nextFavs } });
+        renderMenu(inputEl.value || '');
+        return;
+      }
+      const opt = e.target.closest('[data-mval]');
+      if (!opt) return;
+      const chosen = opt.dataset.mval || '';
+      const engId = getEngineId();
+      inputEl.blur();
+      activeComboId = '';
+      menuEl.hidden = true;
+      await onSelect(chosen, engId);
+    });
+
+    comboControllers.push({ comboId, comboEl, inputEl, menuEl });
+  }
+
+  bindModelCombo({
+    comboId: 'mbar-combo',
+    inputId: 'mbar-input',
+    menuId: 'mbar-menu',
+    getEngineId: () => selectedCfgEngine || state?.settings?.defaultEngine || 'dsh',
+    getCurrentVal: () => {
+      const engId = selectedCfgEngine || state?.settings?.defaultEngine || 'dsh';
+      return state?.settings?.engineModels?.[engId] || '';
+    },
+    getDefaultOptionLabel: (engObj, engId) => '↺ 跟随 CLI 原生默认 (' + (engObj.nativeModel || engObj.model || engId) + ')',
+    onSelect: async (chosen, engId) => {
+      await saveSettingsPatch(
+        { engineModels: { [engId]: chosen } },
+        chosen ? ('已将 ' + engId.toUpperCase() + ' 默认模型设为 ' + chosen) : ('已恢复 ' + engId.toUpperCase() + ' 原生默认模型')
+      );
+    }
+  });
+
+  bindModelCombo({
+    comboId: 'slot-heavy-combo',
+    inputId: 'slot-heavy-input',
+    menuId: 'slot-heavy-menu',
+    getEngineId: () => state?.settings?.defaultEngine || 'dsh',
+    getCurrentVal: () => state?.settings?.heavyModel || '',
+    getDefaultOptionLabel: (engObj, engId) => {
+      const base = state?.settings?.engineModels?.[engId] || engObj.nativeModel || engObj.model || engId;
+      return '↺ 跟随默认模型 (' + base + ')';
+    },
+    onSelect: async (chosen, engId) => {
+      await saveSettingsPatch(
+        { fastEngine: '', heavyEngine: '', heavyModel: chosen },
+        chosen ? ('主力执行模型已设为 ' + chosen + '（' + engId.toUpperCase() + '）') : '主力执行模型已恢复跟随默认'
+      );
+    }
+  });
+
+  bindModelCombo({
+    comboId: 'slot-fast-combo',
+    inputId: 'slot-fast-input',
+    menuId: 'slot-fast-menu',
+    getEngineId: () => state?.settings?.defaultEngine || 'dsh',
+    getCurrentVal: () => state?.settings?.fastModel || '',
+    getDefaultOptionLabel: (engObj, engId) => {
+      const effHeavy = state?.settings?.heavyModel || state?.settings?.engineModels?.[engId] || engObj.nativeModel || engObj.model || engId;
+      return '↺ 不拆分 · 全程同主力模型保缓存 (' + effHeavy + ')';
+    },
+    onSelect: async (chosen, engId) => {
+      await saveSettingsPatch(
+        { fastEngine: '', heavyEngine: '', fastModel: chosen },
+        chosen ? ('独立轻活子模型已设为 ' + chosen + '（仅限独立杂活，同引擎 ' + engId.toUpperCase() + '）') : '已恢复不拆分（全程统一用主力模型保缓存）'
+      );
+    }
+  });
+
+  document.addEventListener('mousedown', e => {
+    if (!activeComboId) return;
+    const cur = comboControllers.find(c => c.comboId === activeComboId);
+    if (cur && !cur.comboEl.contains(e.target)) {
+      closeAllCombos();
+    }
+  });
+
+  document.getElementById('mbar-eng')?.addEventListener('change', e => {
+    selectedCfgEngine = e.target.value;
+    lastModelBarSig = '';
+    render(true);
+  });
+  document.getElementById('mbar-effort')?.addEventListener('change', async e => {
+    const val = e.target.value;
+    await saveSettingsPatch({ dshReasoningEffort: val }, val ? ('DSH 思考档位已设为 ' + val) : 'DSH 思考档位已恢复默认');
+  });
+  document.getElementById('mbar-reset')?.addEventListener('click', async () => {
+    const engId = selectedCfgEngine || state?.settings?.defaultEngine || 'dsh';
+    const patch = { engineModels: { [engId]: '' } };
+    if (engId === 'dsh') patch.dshReasoningEffort = '';
+    await saveSettingsPatch(patch, '已恢复 ' + engId.toUpperCase() + ' 原生默认配置');
+  });
+
+  document.getElementById('routing-modes')?.addEventListener('click', async e => {
+    if (e.target.closest('#toggle-escalate-btn')) {
+      const nextEsc = !(state?.settings?.autoEscalate !== false);
+      await saveSettingsPatch(
+        { autoEscalate: nextEsc },
+        nextEsc ? '已开启「遇难退回主脑」：本地模型搞不定时将自动举手交回主脑接管' : '已关闭遇难自动退回提示'
+      );
+      return;
+    }
+    const btn = e.target.closest('[data-rmode]');
+    if (!btn) return;
+    const mode = btn.dataset.rmode;
+    const labels = { smart: 'Orchestrator 主从协同（一主一从）', delegate: '省额全派', manual: '仅手动派发' };
+    await saveSettingsPatch({ routingMode: mode }, '已切换为：' + (labels[mode] || mode));
+  });
+
+  document.getElementById('engine-grid').addEventListener('click', async e => {
+    const card = e.target.closest('.eng-card');
+    if (!card || card.classList.contains('disabled')) return;
+    const eng = card.dataset.eng;
+    selectedCfgEngine = eng;
+    lastModelBarSig = '';
+    lastRoutingSig = '';
+    await saveSettingsPatch(
+      { defaultEngine: eng, fastEngine: '', heavyEngine: '', fastModel: '', heavyModel: '' },
+      '唯一本地执行官已切换为 ' + eng.toUpperCase() + '（单编译器同会话）'
+    );
+  });
+
+  function currentWorkspacesList() {
+    const wb = state?.webBridge || {};
+    if (wb.running && Array.isArray(wb.workspaces) && wb.workspaces.length) return [...wb.workspaces];
+    if (Array.isArray(state?.settings?.lastWorkspaces)) return [...state.settings.lastWorkspaces];
+    return [];
+  }
+
+  async function saveAndMountWorkspaces(nextList) {
+    const clean = nextList.map(s => String(s || '').trim()).filter(Boolean);
+    if (!clean.length) {
+      await saveSettingsPatch({ lastWorkspaces: [] });
+      if (state?.webBridge?.running) {
+        await fetch(authUrl('/api/web-bridge'), {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ action: 'stop' })
+        }).catch(() => {});
+      }
+      lastWsBarSig = '';
+      await poll(true);
+      showToast('已清空工作区目录并停止网页桥');
+      return;
+    }
+    try {
+      const res = await fetch(authUrl('/api/web-bridge'), {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ action: 'start', workspaces: clean })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        const cwdEl = document.getElementById('c-cwd');
+        if (cwdEl && (!cwdEl.value || !clean.includes(cwdEl.value)) && data.webBridge?.workspaces?.[0]) {
+          cwdEl.value = data.webBridge.workspaces[0];
+        }
+        showToast('已挂载 ' + (data.webBridge?.workspaces?.length || clean.length) + ' 个目录（网页端若已打开，点一下扩展 ↻ 即可生效）');
+        lastWsBarSig = '';
+        await poll(true);
+      } else {
+        showToast(data.error || '目录不存在或无法挂载');
+      }
+    } catch {
+      showToast('请求面板服务失败');
+    }
+  }
+
+  async function addWorkspaceInput() {
+    const inp = document.getElementById('ws-input');
+    if (!inp) return;
+    const added = inp.value.split(/[;\r\n]+/).map(s => s.trim()).filter(Boolean);
+    if (!added.length) {
+      showToast('请先粘贴文件夹路径，或点击上方「📂 浏览选目录」');
+      return;
+    }
+    const cur = currentWorkspacesList();
+    for (const p of added) {
+      if (!cur.some(x => x.toLowerCase() === p.toLowerCase())) cur.push(p);
+    }
+    inp.value = '';
+    await saveAndMountWorkspaces(cur);
+  }
+
+  document.getElementById('ws-apply-btn')?.addEventListener('click', () => { void addWorkspaceInput(); });
+  document.getElementById('ws-input')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void addWorkspaceInput();
+    }
+  });
+  document.getElementById('ws-browse-btn')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '选择中…';
+    try {
+      const res = await fetch(authUrl('/api/pick-folder'), { method: 'POST', headers: authHeaders(true), body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      if (data.ok && data.path) {
+        const cur = currentWorkspacesList();
+        if (!cur.some(x => x.toLowerCase() === data.path.toLowerCase())) cur.push(data.path);
+        await saveAndMountWorkspaces(cur);
+      } else if (data.error) {
+        showToast(data.error);
+      }
+    } catch {
+      showToast('无法调起系统文件夹选择框，请在下方直接粘贴路径');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '📂 浏览选目录';
+    }
+  });
+  document.getElementById('ws-add-desktop')?.addEventListener('click', () => {
+    const desk = state?.webBridge?.desktopDir || '';
+    if (!desk) { showToast('未检测到桌面路径'); return; }
+    const cur = currentWorkspacesList();
+    if (!cur.some(p => p.toLowerCase() === desk.toLowerCase())) cur.push(desk);
+    void saveAndMountWorkspaces(cur);
+  });
+  document.getElementById('ws-chips')?.addEventListener('click', async e => {
+    const delBtn = e.target.closest('[data-del-ws]');
+    if (delBtn) {
+      e.stopPropagation();
+      const target = delBtn.dataset.delWs;
+      const next = currentWorkspacesList().filter(x => x.toLowerCase() !== target.toLowerCase());
+      await saveAndMountWorkspaces(next);
+      return;
+    }
+    const chip = e.target.closest('[data-copy-ws]');
+    if (chip) {
+      const p = chip.dataset.copyWs;
+      const cwdEl = document.getElementById('c-cwd');
+      if (cwdEl) cwdEl.value = p;
+      await copyText(p, '已复制路径并设为派发默认目录');
+    }
+  });
+
+  document.getElementById('web-bridge-btn')?.addEventListener('click', async () => {
+    if (togglingBridge) return;
+    const running = Boolean(state?.webBridge?.running);
+    const curList = currentWorkspacesList();
+    const fallbackCwd = (document.getElementById('c-cwd')?.value || '').trim();
+    const parts = curList.length ? curList : (fallbackCwd ? [fallbackCwd] : []);
+    if (!running && !parts.length) {
+      document.getElementById('ws-browse-btn')?.focus();
+      showToast('请先点「📂 浏览选目录」或「＋ 桌面」添加要挂载的文件夹');
+      return;
+    }
+    togglingBridge = true;
+    const btn = document.getElementById('web-bridge-btn');
+    if (btn) btn.textContent = running ? '关闭中…' : '启动中…';
+    try {
+      const res = await fetch(authUrl('/api/web-bridge'), {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify(running ? { action: 'stop' } : { action: 'start', workspaces: parts })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        showToast(running ? '已关闭本地 3006 网页桥接服务' : '网页桥接已启动 (localhost:3006/sse)，去浏览器点 ↻ 即可绿灯连接！');
+      } else {
+        showToast(data.error || '操作网页桥接服务失败');
+      }
+    } catch {
+      showToast('请求网页桥接服务失败');
+    } finally {
+      togglingBridge = false;
+      await poll(true);
     }
   });
 
@@ -1465,7 +2479,47 @@ function renderHtml() {
   document.getElementById('banner-sync-btn').addEventListener('click', doSyncDsh);
 
   document.getElementById('copy-web-prompt-btn')?.addEventListener('click', async () => {
-    await copyText(WEB_AI_PROMPT, '已复制网页版 AI 分工指令，可直接粘贴进 Custom Instructions / Gem');
+    const promptText = state?.routing?.webPrompt || WEB_AI_PROMPT;
+    await copyText(promptText, '已复制当前分工模式的网页版 AI 指令，粘贴进 Custom Instructions 即可');
+  });
+
+  document.getElementById('export-web-prompt-btn')?.addEventListener('click', () => {
+    const promptText = state?.routing?.webPrompt || WEB_AI_PROMPT;
+    const mdText = '# 驭码 CodePilot · Orchestrator 网页端协作指令\n\n' + promptText + '\n';
+    try {
+      const blob = new Blob([mdText], { type: 'text/markdown;charset=utf-8' });
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = 'agy-codepilot-instructions.md';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+      showToast('已导出 agy-codepilot-instructions.md（可在 MCP-SuperAssistant-G 点「导入」一键加载）');
+    } catch {
+      void copyText(promptText, '导出受限，已自动复制指令文本到剪贴板');
+    }
+  });
+
+  document.getElementById('autostart-btn')?.addEventListener('click', async () => {
+    const curAuto = Boolean(state?.webBridge?.autoStart);
+    try {
+      const res = await fetch(authUrl('/api/startup'), {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ enabled: !curAuto })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        showToast(data.autoStart ? '已开启开机无黑框静默自启 3006 网页桥！' : '已取消开机自启');
+        await poll(true);
+      } else {
+        showToast(data.error || '设置开机自启失败');
+      }
+    } catch {
+      showToast('请求面板服务失败');
+    }
   });
 
   document.getElementById('sound-btn')?.addEventListener('click', () => {
@@ -1723,7 +2777,27 @@ export function startMonitorServer({
   const preloadJs = findPreloadJs(process.env);
   const injectedToken = typeof token === 'string' ? token.trim() : '';
   const standaloneMode = !injectedToken;
-  const effectiveToken = injectedToken || randomBytes(24).toString('hex');
+  let effectiveToken = injectedToken;
+  if (!effectiveToken) {
+    if (Number.isInteger(port) && port > 0) {
+      const tokenFile = join(dataDir, 'standalone-token.txt');
+      try {
+        if (existsSync(tokenFile)) {
+          const savedTok = readFileSync(tokenFile, 'utf8').trim();
+          if (savedTok.length >= 32) effectiveToken = savedTok;
+        }
+        if (!effectiveToken) {
+          effectiveToken = randomBytes(24).toString('hex');
+          mkdirSync(dataDir, { recursive: true });
+          writeFileSync(tokenFile, effectiveToken, 'utf8');
+        }
+      } catch {
+        effectiveToken = randomBytes(24).toString('hex');
+      }
+    } else {
+      effectiveToken = randomBytes(24).toString('hex');
+    }
+  }
 
   const verifyToken = candidate => {
     const a = Buffer.from(String(candidate || ''), 'utf8');
@@ -1790,11 +2864,68 @@ export function startMonitorServer({
 
     if (req.method === 'GET' && url.pathname === '/api/status') {
       const forceProbe = url.searchParams.get('force') === '1';
+      const desktopCandidate = join(homedir(), 'Desktop');
+      const statusPayload = {
+        ...runner.listStatus({ forceProbe }),
+        webBridge: {
+          ...inspectWebBridge(dataDir),
+          desktopDir: existsSync(desktopCandidate) ? desktopCandidate : '',
+          autoStartSupported: process.platform === 'win32',
+          autoStart: isAutoStartEnabled()
+        }
+      };
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store'
       });
-      res.end(JSON.stringify(runner.listStatus({ forceProbe })));
+      res.end(JSON.stringify(statusPayload));
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/pick-folder') {
+      const picked = await pickFolderNativeDialog();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, path: picked || '' }));
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/startup') {
+      try {
+        const body = await readJsonBody(req);
+        const result = setAutoStartEnabled(Boolean(body?.enabled));
+        res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/web-bridge') {
+      try {
+        const body = await readJsonBody(req);
+        if (body?.action === 'stop') {
+          const wb = stopWebBridge(dataDir);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, webBridge: wb }));
+          return;
+        }
+        const fallbackList = readSettings(dataDir).lastWorkspaces || [];
+        const validDirs = parseWorkspaceList(body?.workspaces ?? body?.cwd, fallbackList);
+        if (!validDirs.length) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: '未找到有效的本地文件夹路径，请检查目录是否存在' }));
+          return;
+        }
+        writeSettings({ lastWorkspaces: validDirs }, dataDir);
+        const wb = await startWebBridge(validDirs, dataDir);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, webBridge: wb }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
       return;
     }
 
@@ -1922,6 +3053,19 @@ if (isMainModule()) {
       await started.close();
       process.exit(0);
     };
+    // Auto-exit on self file update when managed by Antigravity (`restart_policy: "always"`) so UI hot-reloads
+    if (!started.standaloneMode && cliPort === 0) {
+      const selfFile = fileURLToPath(import.meta.url);
+      let bootMtime = 0;
+      try { bootMtime = statSync(selfFile).mtimeMs; } catch {}
+      if (bootMtime > 0) {
+        setInterval(() => {
+          try {
+            if (statSync(selfFile).mtimeMs > bootMtime + 50) void stop();
+          } catch {}
+        }, 2500).unref?.();
+      }
+    }
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   } else {

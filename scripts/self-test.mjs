@@ -20,19 +20,26 @@ import {
   findBinaryOnPath,
   inspectDshConfig,
   inspectWorkspaceDiff,
+  parseDshModelOverride,
+  parseDshModelsCatalog,
   readVersionFromPackageJson,
   resolveWindowsCmdShim,
   syncDshHeadlessConfig
 } from '../lib/adapters.mjs';
 import {
+  buildRoutingPolicy,
+  buildRoutingRulesMarkdown,
   clearFinishedTasks,
   getStatePaths,
   getTask,
   getUsageStats,
+  readSettings,
   resetUsageStats,
-  upsertTask
+  syncRoutingRuleFile,
+  upsertTask,
+  writeSettings
 } from '../lib/store.mjs';
-import { createCliBridgeRunner } from '../lib/runner.mjs';
+import { createCliBridgeRunner, detectEscalationSignal } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
@@ -242,6 +249,8 @@ try {
     new Function(scriptMatch[1]);
     assert.ok(!/\bconfirm\s*\(/.test(scriptMatch[1]), 'Monitor script must not use window.confirm() (blocked in sandboxed iframes)');
     assert.ok(scriptMatch[1].includes('execCommand'), 'Monitor script must provide clipboard fallback for sandboxed iframes');
+    assert.ok(!scriptMatch[1].includes('还有 '), 'Model dropdown must render all local models in full without .slice(0, 80) truncation');
+    assert.ok(htmlRes.body.includes('slot-heavy-input') && htmlRes.body.includes('slot-fast-input') && htmlRes.body.includes('export-web-prompt-btn'));
 
     assert.equal((await rawHttpRequest({ port: mon.port, method: 'GET', path: '/api/status' })).status, 401);
     assert.equal((await rawHttpRequest({
@@ -414,7 +423,140 @@ try {
   assert.equal(recoveredStats.allTime.tasks, 1, 'stats.json must recover from .bak when primary is corrupted');
   assert.equal(recoveredStats.allTime.cacheReadTokens, 9000);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (14/14 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 15. Paired runtime-js .cmd shim + DSH --patch model/effort override + catalog parser
+  const fakeNode24 = join(fakeBinDir, 'node.exe');
+  const fakeDshPkgDir = join(fakeBinDir, 'dsh-pkg');
+  mkdirSync(join(fakeDshPkgDir, 'lib'), { recursive: true });
+  writeFileSync(join(fakeDshPkgDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-test' }), 'utf8');
+  const fakeDshJs = join(fakeDshPkgDir, 'lib', 'bin.js');
+  writeFileSync(fakeDshJs, '// dsh bin stub', 'utf8');
+  const fakeDshCmd = join(fakeBinDir, 'dsh.cmd');
+  writeFileSync(fakeDshCmd, `@ECHO off\r\n"${fakeNode24}" "${fakeDshJs}" %*\r\n`, 'utf8');
+  const dshShim = resolveWindowsCmdShim(fakeDshCmd);
+  assert.equal(dshShim?.kind, 'runtime-js');
+  assert.equal(dshShim?.runtime, fakeNode24);
+  assert.equal(dshShim?.target, fakeDshJs);
+  assert.equal(readVersionFromPackageJson(fakeDshCmd), '0.2.2-test');
+
+  const sampleCatalogYaml = [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      wb:',
+    '        models:',
+    '          - id: cn:glm-5.3',
+    '            name: GLM-5.3',
+    '          - id: cn:deepseek-v4.1-flash',
+    '            name: DeepSeek-V4.1-Flash'
+  ].join('\n');
+  const parsedCatalog = parseDshModelsCatalog(sampleCatalogYaml);
+  assert.equal(parsedCatalog.length, 2);
+  assert.equal(parsedCatalog[0].value, 'wb::cn:glm-5.3');
+  assert.deepEqual(parseDshModelOverride('cn:glm-5.3', { catalog: parsedCatalog }), { provider: 'wb', model: 'cn:glm-5.3' });
+
+  const dshPatchLaunch = buildEngineLaunch({
+    engine: 'dsh',
+    binPath: fakeDshJs,
+    runtimePath: fakeNode24,
+    prompt: 'hello dsh',
+    cwd: tempRoot,
+    model: 'wb::cn:glm-5.3',
+    reasoningEffort: 'high',
+    tempDir: join(tempRoot, 'dsh-tmp')
+  });
+  assert.equal(dshPatchLaunch.command, fakeNode24);
+  assert.equal(dshPatchLaunch.args[0], fakeDshJs);
+  assert.equal(dshPatchLaunch.args[1], '--profile');
+  assert.equal(dshPatchLaunch.args[2], 'headless');
+  assert.equal(dshPatchLaunch.args[3], '--patch');
+  assert.ok(dshPatchLaunch.cleanupFile && existsSync(dshPatchLaunch.cleanupFile));
+  const patchText = spawnSync(process.execPath, ['-e', `console.log(require('fs').readFileSync(${JSON.stringify(dshPatchLaunch.cleanupFile)}, 'utf8'))`], { encoding: 'utf8' }).stdout;
+  assert.ok(patchText.includes('provider: "wb"') && patchText.includes('model: "cn:glm-5.3"') && patchText.includes('reasoningEffort: "high"'));
+
+  // 16. Smart routing modes, tier validation, per-engine model persistence & MCP compact list
+  const routeDataDir = join(tempRoot, 'route-data');
+  const tempRulesFile = join(tempRoot, 'AGENTS.test.md');
+  const savedCfg = writeSettings({
+    routingMode: 'smart',
+    fastEngine: 'dsh',
+    heavyEngine: 'codex',
+    dshReasoningEffort: 'medium',
+    engineModels: { dsh: 'wb::cn:glm-5.3', codex: 'gpt-5.6-sol' }
+  }, routeDataDir, { rulesPath: tempRulesFile });
+  assert.equal(savedCfg.routingMode, 'smart');
+  assert.equal(savedCfg.fastEngine, 'dsh');
+  assert.equal(savedCfg.heavyEngine, 'codex');
+  assert.equal(savedCfg.engineModels.dsh, 'wb::cn:glm-5.3');
+  assert.deepEqual(savedCfg.favoriteModels.dsh, ['wb::cn:glm-5.3']);
+  assert.ok(existsSync(tempRulesFile));
+  assert.ok(buildRoutingRulesMarkdown(savedCfg).includes('tier: "fast"') && buildRoutingRulesMarkdown(savedCfg).includes('codex'));
+  assert.ok(buildRoutingRulesMarkdown({ routingMode: 'manual', defaultEngine: 'dsh' }).includes('仅手动派发'));
+
+  // Clearing an engine model resets it while keeping favorites
+  const clearedCfg = writeSettings({ engineModels: { dsh: '' } }, routeDataDir);
+  assert.equal(clearedCfg.engineModels.dsh, undefined);
+  assert.deepEqual(clearedCfg.favoriteModels.dsh, ['wb::cn:glm-5.3']);
+  assert.equal(readSettings(routeDataDir).heavyEngine, 'codex');
+
+  const r2 = createCliBridgeRunner({ dataDir: routeDataDir });
+  const badTier = await r2.runTask({ tier: 'ultra-invalid', prompt: 'hi', cwd: gitDir });
+  assert.equal(badTier.ok, false);
+  assert.equal(badTier.code, 'invalid-tier');
+  const st2 = r2.listStatus({ forceProbe: false });
+  assert.equal(st2.routing.mode, 'smart');
+  assert.equal(st2.engines.codex.configuredModel, 'gpt-5.6-sol');
+  r2.shutdown();
+
+  const mcp2 = createBridgeMcpServer({ dataDir: routeDataDir });
+  const mcpCfgRes = await mcp2.handleToolCall('cli_sync_dsh_config', {
+    routingMode: 'delegate',
+    engineModels: { pi: 'HongChen/claude-sonnet-5-5-high' }
+  });
+  assert.equal(mcpCfgRes.isError, false);
+  const mcpCfgParsed = JSON.parse(mcpCfgRes.content[0].text);
+  assert.equal(mcpCfgParsed.settings.routingMode, 'delegate');
+  assert.equal(mcpCfgParsed.dshSync, undefined);
+  const mcpListRes = await mcp2.handleToolCall('cli_list_engines', {});
+  const mcpListParsed = JSON.parse(mcpListRes.content[0].text);
+  assert.equal(mcpListParsed.engines.dsh.availableModels, undefined, 'MCP list must omit bulky full availableModels array');
+  assert.equal(typeof mcpListParsed.engines.dsh.availableModelsCount, 'number');
+  mcp2.shutdown();
+
+  // Sync live plugin AGENTS.md rule file test helper
+  syncRoutingRuleFile({ routingMode: 'smart', defaultEngine: 'dsh' }, tempRulesFile);
+
+  // 17. Non-Git folder fallback (e.g. Desktop) + In-flight duplicate runTask deduplication
+  const nonGitDir = join(tempRoot, 'desktop-like');
+  mkdirSync(nonGitDir, { recursive: true });
+  writeFileSync(join(nonGitDir, 'demo.html'), '<h1>ok</h1>', 'utf8');
+  const nonGitRes = inspectWorkspaceDiff({ cwd: nonGitDir });
+  assert.equal(nonGitRes.ok, true);
+  assert.equal(nonGitRes.isGitRepo, false);
+  assert.ok(Array.isArray(nonGitRes.recentFiles) && nonGitRes.recentFiles.some(f => f.name === 'demo.html'));
+
+  // 18. Orchestrator Unified Executor Continuity + Escalation Signal + Same-Engine Sub-Model Split
+  assert.equal(detectEscalationSignal('[ESCALATE_TO_MAIN] 需要主脑介入架构冲突'), true);
+  assert.equal(detectEscalationSignal('normal completion output'), false);
+
+  const unifiedPol = buildRoutingPolicy({ routingMode: 'smart', defaultEngine: 'dsh', engineModels: { dsh: 'wb::cn:deepseek-v4.1' } });
+  assert.equal(unifiedPol.unifiedExecutor, true, 'Default smart mode must unify onto single compiler + model for KV cache continuity');
+  assert.ok(unifiedPol.summary.includes('主从协同') && unifiedPol.webPrompt.includes('严禁同一任务混用两个编译器'));
+  assert.ok(buildRoutingRulesMarkdown({ routingMode: 'smart', defaultEngine: 'dsh' }).includes('单编译器同会话铁律'));
+
+  const splitModelCfg = writeSettings({
+    routingMode: 'smart',
+    defaultEngine: 'dsh',
+    fastEngine: '',
+    heavyEngine: '',
+    fastModel: 'wb::cn:step-3.5-flash',
+    heavyModel: 'wb::cn:deepseek-v4.1',
+    autoEscalate: true
+  }, routeDataDir);
+  const splitPol = buildRoutingPolicy(splitModelCfg);
+  assert.equal(splitPol.unifiedExecutor, false);
+  assert.ok(splitPol.summary.includes('wb::cn:step-3.5-flash') && splitPol.summary.includes('wb::cn:deepseek-v4.1'));
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (18/18 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

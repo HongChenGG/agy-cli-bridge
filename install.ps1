@@ -30,7 +30,26 @@ foreach ($item in $items) {
 }
 Write-Host "[OK] 插件已安装至: $targetDir" -ForegroundColor Green
 
-# 3. 探测本机已安装的编程 CLI
+# 3. 自动补齐全局快捷入口（dsh 桌面版桥接 & agy-web-mcp）并探测可用 CLI
+$npmGlobalBin = Join-Path $env:APPDATA "npm"
+if (Test-Path $npmGlobalBin) {
+  $webCmdPath = Join-Path $npmGlobalBin "agy-web-mcp.cmd"
+  "@ECHO off`r`nnode `"$targetDir\scripts\web-mcp-launcher.mjs`" --open %*`r`n" | Set-Content -Path $webCmdPath -Encoding ASCII
+  if (-not (Get-Command dsh -ErrorAction SilentlyContinue)) {
+    $env:AGY_TARGET_DIR = $targetDir
+    $dshJson = node --input-type=module -e "import { join } from 'node:path'; import { pathToFileURL } from 'node:url'; const mod = await import(pathToFileURL(join(process.env.AGY_TARGET_DIR, 'lib', 'adapters.mjs')).href); console.log(JSON.stringify(mod.findDshDesktopInstallation()));"
+    Remove-Item Env:AGY_TARGET_DIR -ErrorAction SilentlyContinue
+    if ($dshJson -and $dshJson.Trim() -ne "null") {
+      $dshObj = $dshJson | ConvertFrom-Json
+      if ($dshObj.nodeExe -and $dshObj.binJs) {
+        $dshCmdPath = Join-Path $npmGlobalBin "dsh.cmd"
+        "@ECHO off`r`n`"$($dshObj.nodeExe)`" `"$($dshObj.binJs)`" %*`r`n" | Set-Content -Path $dshCmdPath -Encoding ASCII
+        Write-Host "[OK] 已自动桥接 DeepSeek Harness 桌面版 CLI -> $dshCmdPath" -ForegroundColor Green
+      }
+    }
+  }
+}
+
 Write-Host "`n--- 探测本机可用编程 CLI 引擎 ---" -ForegroundColor Cyan
 foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode", "gemini")) {
   $cmd = Get-Command $cli -ErrorAction SilentlyContinue | Select-Object -First 1

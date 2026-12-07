@@ -45,7 +45,12 @@ export const TOOLS = [
         engine: {
           type: 'string',
           enum: [...SUPPORTED_ENGINES],
-          description: 'Target local CLI engine: dsh (DeepSeek Harness, default), pi (Pi Coding Agent), codex, claude, opencode, or gemini. Omit to use configured defaultEngine.'
+          description: 'Target local CLI engine: dsh (DeepSeek Harness, default), pi (Pi Coding Agent), codex, claude, opencode, or gemini. Omit to use tier or configured defaultEngine.'
+        },
+        tier: {
+          type: 'string',
+          enum: ['fast', 'heavy'],
+          description: 'Optional smart-routing slot when engine is omitted: "fast" (simple/boilerplate/CRUD/unit-tests/lint-fixes -> fastEngine) or "heavy" (multi-file feature/refactor/test-fix loop -> heavyEngine).'
         },
         prompt: {
           type: 'string',
@@ -66,7 +71,12 @@ export const TOOLS = [
         },
         model: {
           type: 'string',
-          description: 'Optional model override for engines that support CLI model flags (pi/codex/claude/opencode/gemini).'
+          description: 'Optional model override for ANY engine (including dsh via --patch, e.g. "wb::cn:glm-5.3" or "cn:glm-5.3", plus pi/codex/claude/opencode/gemini). Omit to use the user-configured per-engine model in 驭码.'
+        },
+        reasoningEffort: {
+          type: 'string',
+          enum: ['off', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional reasoning effort override for DSH.'
         },
         sessionId: {
           type: 'string',
@@ -117,14 +127,50 @@ export const TOOLS = [
   },
   {
     name: 'cli_sync_dsh_config',
-    description: 'Sync provider routes and default model from ~/.dsh/profiles/desktop (or web) into ~/.dsh/profiles/headless/cordis.patch.yml without exposing any secret keys, and optionally set the default engine.',
+    description: 'Sync provider routes and default model from ~/.dsh/profiles/desktop (or web) into ~/.dsh/profiles/headless/cordis.patch.yml without exposing secret keys, or update 驭码 settings (defaultEngine, routingMode, fastEngine, heavyEngine, engineModels, dshReasoningEffort).',
     inputSchema: {
       type: 'object',
       properties: {
         defaultEngine: {
           type: 'string',
           enum: [...SUPPORTED_ENGINES],
-          description: 'Optional: also persist the preferred default CLI engine.'
+          description: 'Optional: persist the preferred default CLI engine.'
+        },
+        routingMode: {
+          type: 'string',
+          enum: ['smart', 'delegate', 'manual'],
+          description: 'Optional: collaboration routing mode ("smart" = Orchestrator triage, "delegate" = delegate all coding, "manual" = only when asked).'
+        },
+        autoEscalate: {
+          type: 'boolean',
+          description: 'Optional: enable/disable Orchestrator automatic hand-back ([ESCALATE_TO_MAIN]) when local CLI hits a blocker.'
+        },
+        fastEngine: {
+          type: 'string',
+          enum: ['', ...SUPPORTED_ENGINES],
+          description: 'Optional: engine assigned to tier="fast" in smart mode ("" follows defaultEngine).'
+        },
+        fastModel: {
+          type: 'string',
+          description: 'Optional: custom model override for tier="fast" ("" follows the slot engine default).'
+        },
+        heavyEngine: {
+          type: 'string',
+          enum: ['', ...SUPPORTED_ENGINES],
+          description: 'Optional: engine assigned to tier="heavy" in smart mode ("" follows defaultEngine).'
+        },
+        heavyModel: {
+          type: 'string',
+          description: 'Optional: custom model override for tier="heavy" ("" follows the slot engine default).'
+        },
+        engineModels: {
+          type: 'object',
+          description: 'Optional: per-engine default model map, e.g. { "dsh": "wb::cn:glm-5.3", "codex": "gpt-5.6-sol" }. Empty string resets an engine to native default.'
+        },
+        dshReasoningEffort: {
+          type: 'string',
+          enum: ['', 'off', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional: default reasoning effort for DSH ("" follows profile config).'
         },
         clearHistory: {
           type: 'boolean',
@@ -132,7 +178,7 @@ export const TOOLS = [
         },
         syncDsh: {
           type: 'boolean',
-          description: 'Optional: force syncing ~/.dsh/profiles/desktop (or web) into headless even when combined with defaultEngine/clearHistory. Defaults to true when no other option is specified.'
+          description: 'Optional: force syncing ~/.dsh/profiles/desktop (or web) into headless even when combined with settings updates. Defaults to true when no other option is specified.'
         }
       },
       additionalProperties: false
@@ -185,10 +231,14 @@ function sendJson(obj, useContentLength = false) {
  * - Completed MCP tool results omit bulky intermediate `timeline`/`stderrTail` to save ~3k-5k main-model tokens per call.
  * - Running/failed/stopped results retain the latest 10 timeline events for progress/error inspection.
  */
+function stripAnsi(str) {
+  return typeof str === 'string' ? str.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '') : '';
+}
+
 function compactTaskForMcp(task, { isList = false } = {}) {
   if (!task || typeof task !== 'object') return task;
   const maxFinal = isList ? MAX_LIST_PREVIEW_TEXT : MAX_MCP_FINAL_TEXT;
-  const rawFinal = typeof task.finalText === 'string' ? task.finalText : '';
+  const rawFinal = stripAnsi(typeof task.finalText === 'string' ? task.finalText : '');
   const finalText = rawFinal.length > maxFinal
     ? `${rawFinal.slice(0, maxFinal)}${isList ? '…' : `\n\n...[MCP 返回已截断，完整输出共 ${rawFinal.length} 字符]`}`
     : rawFinal;
@@ -225,8 +275,24 @@ function compactTaskForMcp(task, { isList = false } = {}) {
 function sanitizeMcpPayload(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   if (Array.isArray(payload.activeTasks) || Array.isArray(payload.recentTasks)) {
+    let compactEngines = payload.engines;
+    if (payload.engines && typeof payload.engines === 'object') {
+      compactEngines = {};
+      for (const [id, eng] of Object.entries(payload.engines)) {
+        if (!eng || typeof eng !== 'object') continue;
+        const { availableModels, ...rest } = eng;
+        compactEngines[id] = {
+          ...rest,
+          availableModelsCount: Array.isArray(availableModels) ? availableModels.length : 0,
+          ...(Array.isArray(availableModels) && availableModels.length > 0
+            ? { sampleModels: availableModels.slice(0, 6).map(m => m.value) }
+            : {})
+        };
+      }
+    }
     return {
       ...payload,
+      ...(compactEngines ? { engines: compactEngines } : {}),
       ...(Array.isArray(payload.activeTasks)
         ? { activeTasks: payload.activeTasks.map(t => compactTaskForMcp(t, { isList: true })) }
         : {}),
@@ -271,13 +337,18 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
     }
     if (name === 'cli_sync_dsh_config') {
       const out = { ok: true };
-      if (args.defaultEngine) {
-        out.settings = writeSettings({ defaultEngine: args.defaultEngine }, dataDir);
+      const settingsPatch = {};
+      for (const k of ['defaultEngine', 'routingMode', 'autoEscalate', 'fastEngine', 'fastModel', 'heavyEngine', 'heavyModel', 'engineModels', 'dshReasoningEffort']) {
+        if (args[k] !== undefined) settingsPatch[k] = args[k];
+      }
+      const hasSettingsPatch = Object.keys(settingsPatch).length > 0;
+      if (hasSettingsPatch) {
+        out.settings = writeSettings(settingsPatch, dataDir);
       }
       if (args.clearHistory) {
         out.remainingRunning = clearFinishedTasks(dataDir);
       }
-      const shouldSyncDsh = args.syncDsh === true || (args.syncDsh !== false && !args.defaultEngine && !args.clearHistory);
+      const shouldSyncDsh = args.syncDsh === true || (args.syncDsh !== false && !hasSettingsPatch && !args.clearHistory);
       if (shouldSyncDsh) {
         out.dshSync = syncDshHeadlessConfig();
         if (!out.dshSync.ok) {
@@ -331,7 +402,18 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
     }
 
     if (method === 'tools/list') {
-      if (hasId) send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+      const isWebMode = process.env.AGY_WEB_MCP_MODE === '1';
+      const WEB_COMPACT_DESC = {
+        cli_list_engines: '查询本地 CLI 引擎状态、协作策略与运行中任务。',
+        cli_worker_run: '派发或等待本地 CLI 编码/测试任务（同一需求固定同一 engine 并复用 sessionId；stillRunning: true 时用 { taskId, waitOnly: true } 等待；escalated: true 时由你亲自接管）。',
+        cli_worker_stop: '按 taskId 中止本地 CLI 任务。',
+        cli_sync_dsh_config: '同步 DSH 配置或更新驭码引擎/模型设置。',
+        cli_workspace_diff: '查看工作区 git diff 或最近修改文件以验收代码。'
+      };
+      const listedTools = isWebMode
+        ? TOOLS.map(t => ({ ...t, description: WEB_COMPACT_DESC[t.name] || t.description }))
+        : TOOLS;
+      if (hasId) send({ jsonrpc: '2.0', id, result: { tools: listedTools } });
       return;
     }
 

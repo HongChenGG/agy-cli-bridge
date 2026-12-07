@@ -1,12 +1,12 @@
 {
   "name": "agy-cli-bridge",
   "displayName": "驭码 CodePilot",
-  "version": "1.2.0",
-  "description": "主脑规划验收 · 本地满血执行：将本机官方编程 CLI（DSH / Pi / Codex / Claude Code / OpenCode / Gemini CLI）无缝接入 Antigravity、网页版大模型（Gemini / ChatGPT / Claude）与 Muse / Cursor，内置今日/累计 Token 统计看板与实时监控面板。",
+  "version": "1.3.0",
+  "description": "智能分级 · 多引擎自选模型 · 本地满血执行：将本机编程 CLI（DSH / Pi / Codex / Claude Code / OpenCode / Gemini CLI）无缝接入 Antigravity、网页版大模型与 Cursor，内置可搜索模型选择器、双槽难度路由、多工作区弹窗挂载与 Token 缓存统计看板。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "检查本机可用的 CLI 执行引擎状态（dsh / pi / codex / claude / opencode / gemini）",
-    "分析当前项目的核心架构，并把具体编码修改交给 dsh 执行",
-    "打开驭码面板，查看今日与累计 Token 统计及缓存命中率"
+    "按智能分级模式分析当前项目架构，核心难点你来做，常规模块交给本地 CLI 执行",
+    "打开驭码面板，切换各引擎默认模型并查看今日 Token 统计及缓存命中率"
   ]
 }
