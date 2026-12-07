@@ -1,6 +1,6 @@
 # 驭码 CodePilot (`agy-cli-bridge`)
 
-零外部依赖的 **「主脑规划验收 · 本地满血执行」多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.3.0`）。
+零外部依赖的 **「主脑规划验收 · 本地满血执行」Orchestrator 多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.4.0`）。
 
 核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的官方满血编程 CLI 执行**——既保住架构上限，又把主模型额度消耗压降 **80%～95%**。
 
@@ -11,8 +11,8 @@
 ### 1. 支持的指挥端（完全不限于 Gemini！）
 | 指挥端类型 | 支持平台 | 接入方式 |
 | :--- | :--- | :--- |
-| **Antigravity 2.0** | Antigravity 桌面客户端（原生插件 + 右侧实时监控面板） | 一键运行 `install.ps1` / `install.sh` |
-| **网页版大模型（零 API 额度）** | **ChatGPT** (`chatgpt.com`)、**Google Gemini** (`gemini.google.com`)、**Google AI Studio**、**Claude** (`claude.ai`)、**Grok**、**Perplexity**、**DeepSeek 网页版**、**Kimi**、**Qwen Chat**、**OpenRouter Chat**、**GitHub Copilot 网页版** 等 15+ 平台 | Chrome 扩展 `MCP SuperAssistant` + 本仓库 `start-web-mcp.cmd` 一键启动 |
+| **Antigravity 2.0** | Antigravity 桌面客户端（原生左侧栏全屏控制台 + 右侧实时监控分栏） | 一键运行 `install.ps1` / `install.sh` |
+| **网页版大模型（零 API 额度）** | **ChatGPT** (`chatgpt.com`)、**Google Gemini** (`gemini.google.com`)、**Google AI Studio**、**Claude** (`claude.ai`)、**Grok**、**Perplexity**、**DeepSeek 网页版**、**Kimi**、**Qwen Chat**、**OpenRouter Chat**、**GitHub Copilot 网页版** 等 15+ 平台 | Chrome 扩展 `MCP-SuperAssistant-G` / `MCP SuperAssistant` + 面板一键「🌐 网页桥 / 🚀 自启」 |
 | **标准 MCP 编程客户端** | **Muse Code**、**Cursor**、**Windsurf**、**Claude Desktop**、**Cline**、**Roo Code** 等所有支持标准 stdio MCP 的工具 | 直接复制下方第 5 节的 `mcpServers` 配置即可 |
 
 > 注：Meta 的 **Muse Code** 终端版支持标准 MCP（可直接挂本插件）；网页版 Muse 若暂未在 `MCP SuperAssistant` 适配列表中，建议用 **Muse Code** 接入，网页端优先使用 **Gemini / ChatGPT / Claude / AI Studio**。
@@ -33,9 +33,11 @@
 
 ## 二、核心功能一览
 
-* **🎛️ 全引擎可搜索选模型 + 收藏置顶**：自动扫描本机 `DSH`、`Pi`、`Codex`、`Claude`、`Gemini` 已配置的全部模型列表，支持关键词秒筛、点 `★` 收藏置顶及自定义手填；`DSH` 原生支持 `--patch` 动态覆盖渠道、模型与思考档位（`off/low/medium/high/xhigh`），无需修改桌面端原配置。
-* **🧠 三档智能分工策略 + 快手/主力双槽路由**：面板一键切换 **「🎯 智能分级（难归主脑 · 简归本地）」** / **「⚡ 省额全派」** / **「✋ 仅手动」**，自动同步重写 `rules/AGENTS.md` 与网页分工指令；支持为简单活（`tier: "fast"`）与多文件重活（`tier: "heavy"`）分配不同引擎。
-* **📁 弹窗选工作区 + 🌐 零黑框一键网页桥**：内置原生系统文件夹选择框（支持同时挂载多个项目目录及一键加桌面），面板顶栏点 **「🌐 网页桥」** 即可后台静默启停 `localhost:3006/sse`，并内置 20 秒安全轮询窗口与运行中防重锁，彻底消除 `MCP SuperAssistant` 超时重发问题。
+* **🖥️ 左侧导航栏全屏 MCP App + 右侧分栏双端同步**：原生集成 Antigravity `MCP App` 全局入口（左侧栏点 **「驭码」** 打开全屏指挥舱）与右侧分栏实时监控面板，并支持固定 Token 书签独立网页访问（`127.0.0.1:3890`）。
+* **🎛️ 全量模型零截断搜索 + 收藏置顶**：完整展开本机 `DSH`、`Pi`、`Codex`、`Claude`、`Gemini` 已配置的全部模型（不设 80 条截断），支持关键词秒筛、`★` 收藏置顶与自定义回车输入；`DSH` 原生支持 `--patch` 动态覆盖渠道、模型与思考档位（`off/low/medium/high/xhigh`）。
+* **🧠 Orchestrator 一主一从协同 + 遇难自动退回主脑**：默认锁定 **「单编译器同会话保缓存」**（杜绝多编译器拆活导致缓存清零与文件冲突），支持同引擎内可选配置独立轻活子模型；内置 `[ESCALATE_TO_MAIN]` 遇难退回协议（`🙋 遇难退回`），本地模型啃不下的硬骨头自动交回主脑亲自兜底。
+* **🔄 断流自动带 `sessionId` 分段续跑 + SOCKS 代理自愈**：自动识别 Windows `ALL_PROXY=socks5://` 并转换为 HTTP 代理防止 Node CLI 裸连掉线；遇到上游网关单次长流截断（`finish_reason: error` / `ECONNRESET`）时，自动携带已保存的 `sessionId` 断点续跑并引导分段写入。
+* **📁 弹窗选工作区 + 🌐 零黑框网页桥 + 🚀 开机静默自启**：内置原生系统文件夹选择框（支持多目录挂载与一键加桌面）、一键导出 `.md` 网页协作指令（完美适配 `MCP-SuperAssistant-G` 导入），以及 Windows 开机无黑框后台静默自启。
 * **📊 永久 Token 与缓存省费统计看板**：按**今日 / 历史累计 / 分引擎明细**实时统计任务数、执行步数、新增输入、缓存命中读取、累计输出与参考估算费用（含缓存省费比例），清空历史任务也不会丢失统计账本；也可直接在对话里问 AI“今天用了多少 Token”。
 * **⚡ `cli_workspace_diff` 秒级只读验收工具**：0.1 秒直出工作区 `git status` + `diff --stat` + 统一 `git diff`（非 Git 目录自动优雅回退展示最近修改文件），让网页版或主模型精准审查每一行修改。
 * **↻ 监控面板一键续聊 & 复制结果**：已完成任务卡片支持点击 **「↻ 续聊」** 自动带入原 `sessionId`、引擎与目录原地追问；支持一键复制完整输出与任务完成轻提示音（顶栏 `🔔/🔇` 可静音）。
