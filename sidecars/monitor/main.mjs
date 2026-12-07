@@ -369,7 +369,7 @@ export function renderHtml({ mcpApp = false } = {}) {
     -webkit-font-smoothing: antialiased;
   }
   .shell {
-    max-width: 720px;
+    max-width: 920px;
     margin: 0 auto;
     padding: 12px 12px 24px;
     display: flex;
@@ -380,9 +380,10 @@ export function renderHtml({ mcpApp = false } = {}) {
   /* Header */
   .topbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 8px 12px;
     padding: 10px 12px;
     border-radius: var(--radius);
     background: linear-gradient(145deg, rgba(22, 28, 44, 0.92), rgba(14, 17, 27, 0.88));
@@ -393,7 +394,12 @@ export function renderHtml({ mcpApp = false } = {}) {
     display: flex;
     align-items: center;
     gap: 9px;
+    flex: 1 1 210px;
     min-width: 0;
+  }
+  .brand-text {
+    min-width: 0;
+    overflow: hidden;
   }
   .brand-icon {
     width: 28px;
@@ -453,9 +459,10 @@ export function renderHtml({ mcpApp = false } = {}) {
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 5px;
-    flex: 0 0 auto;
+    flex: 0 1 auto;
   }
   .icon-btn {
     height: 26px;
@@ -513,6 +520,7 @@ export function renderHtml({ mcpApp = false } = {}) {
   }
   .stats-controls {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
   }
@@ -753,6 +761,7 @@ export function renderHtml({ mcpApp = false } = {}) {
 
   .model-bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     padding: 7px 9px;
@@ -894,8 +903,15 @@ export function renderHtml({ mcpApp = false } = {}) {
   .ws-chip-del:hover { color: var(--err); }
   .ws-add-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 5px;
+  }
+
+  @media (max-width: 540px) {
+    .stats-grid, .metrics { grid-template-columns: repeat(2, 1fr); }
+    .routing-slots, .composer-row { grid-template-columns: 1fr; }
+    .mbar-combo { flex: 1 1 180px; }
   }
 
   /* Banner */
