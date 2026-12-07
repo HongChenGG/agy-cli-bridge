@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -25,44 +25,122 @@ function loadMcpAppBridgeJs() {
   return '';
 }
 
-function getWindowsStartupVbsPath() {
+const AUTOSTART_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const AUTOSTART_VALUE_NAME = 'AgyCodePilotWebBridge';
+let autoStartCache = { checkedAt: 0, enabled: false };
+
+function getLegacyStartupVbsPath() {
   if (process.platform !== 'win32') return '';
   const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
   return join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'agy-cli-bridge-web.vbs');
 }
 
-function isAutoStartEnabled() {
-  const p = getWindowsStartupVbsPath();
-  return Boolean(p && existsSync(p));
+function queryRegistryAutoStart() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const res = spawnSync('reg.exe', ['query', AUTOSTART_REG_KEY, '/v', AUTOSTART_VALUE_NAME], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 3000
+    });
+    if (res.status === 0) return true;
+  } catch {}
+  const legacyVbs = getLegacyStartupVbsPath();
+  return Boolean(legacyVbs && existsSync(legacyVbs));
+}
+
+function isAutoStartEnabled({ force = false } = {}) {
+  if (process.platform !== 'win32') return false;
+  const now = Date.now();
+  if (!force && autoStartCache.checkedAt > 0 && (now - autoStartCache.checkedAt) < 300_000) {
+    return autoStartCache.enabled;
+  }
+  const enabled = queryRegistryAutoStart();
+  autoStartCache = { checkedAt: now, enabled };
+  return enabled;
+}
+
+function resolvePreferredLauncherScript() {
+  const installedLauncher = join(homedir(), '.gemini', 'config', 'plugins', 'agy-cli-bridge', 'scripts', 'web-mcp-launcher.mjs');
+  if (existsSync(installedLauncher)) return installedLauncher;
+  return WEB_LAUNCHER_SCRIPT;
 }
 
 function setAutoStartEnabled(enabled) {
-  const vbsPath = getWindowsStartupVbsPath();
-  if (!vbsPath) {
-    return { ok: false, error: '当前系统暂不支持 Windows Startup 快捷自启' };
+  if (process.platform !== 'win32') {
+    return { ok: false, error: '当前系统暂不支持 Windows 开机自启配置' };
   }
+
+  const legacyVbs = getLegacyStartupVbsPath();
   if (!enabled) {
     try {
-      if (existsSync(vbsPath)) unlinkSync(vbsPath);
+      spawnSync('reg.exe', ['delete', AUTOSTART_REG_KEY, '/v', AUTOSTART_VALUE_NAME, '/f'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 4000
+      });
+      spawnSync('schtasks.exe', ['/Delete', '/TN', AUTOSTART_VALUE_NAME, '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 4000
+      });
+      if (legacyVbs && existsSync(legacyVbs)) {
+        try { unlinkSync(legacyVbs); } catch {}
+      }
+      autoStartCache = { checkedAt: Date.now(), enabled: false };
+      return { ok: true, autoStart: false };
     } catch (err) {
-      return { ok: false, error: err?.message || '移除自启脚本失败' };
+      return { ok: false, error: err?.message || '移除开机自启项失败' };
     }
-    return { ok: true, autoStart: false };
   }
-  try {
-    mkdirSync(dirname(vbsPath), { recursive: true });
-    const nodeBin = findBinaryOnPath('node') || process.execPath;
-    const escVbs = s => String(s || '').replace(/"/g, '""');
-    const vbsContent = [
-      'Set WshShell = CreateObject("WScript.Shell")',
-      `WshShell.Run """${escVbs(nodeBin)}"" ""${escVbs(WEB_LAUNCHER_SCRIPT)}"" --use-saved", 0, False`,
-      ''
-    ].join('\r\n');
-    writeFileSync(vbsPath, vbsContent, 'utf8');
-    return { ok: true, autoStart: true, path: vbsPath };
-  } catch (err) {
-    return { ok: false, error: err?.message || '写入自启脚本失败' };
+
+  const nodeBin = findBinaryOnPath('node') || process.execPath;
+  const launcherScript = resolvePreferredLauncherScript();
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const conhostExe = join(sysRoot, 'System32', 'conhost.exe');
+  // Use Microsoft built-in `conhost.exe --headless` so node.exe starts with zero console window and zero .vbs antivirus false positives
+  const runCmd = existsSync(conhostExe)
+    ? `"${conhostExe}" --headless "${nodeBin}" "${launcherScript}" --use-saved`
+    : `"${nodeBin}" "${launcherScript}" --use-saved`;
+
+  // 1. Primary: HKCU\Software\Microsoft\Windows\CurrentVersion\Run (Huorong/Defender friendly, visible in Task Manager -> Startup)
+  const regRes = spawnSync('reg.exe', [
+    'add', AUTOSTART_REG_KEY,
+    '/v', AUTOSTART_VALUE_NAME,
+    '/t', 'REG_SZ',
+    '/d', runCmd,
+    '/f'
+  ], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000
+  });
+
+  if (regRes.status === 0) {
+    autoStartCache = { checkedAt: Date.now(), enabled: true };
+    return { ok: true, autoStart: true, method: 'HKCU\\Run', command: runCmd };
   }
+
+  // 2. Fallback: Windows Task Scheduler ONLOGON
+  const schRes = spawnSync('schtasks.exe', [
+    '/Create',
+    '/TN', AUTOSTART_VALUE_NAME,
+    '/TR', runCmd,
+    '/SC', 'ONLOGON',
+    '/F'
+  ], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 6000
+  });
+
+  if (schRes.status === 0) {
+    autoStartCache = { checkedAt: Date.now(), enabled: true };
+    return { ok: true, autoStart: true, method: 'TaskScheduler', command: runCmd };
+  }
+
+  const errDetail = String(regRes.stderr || schRes.stderr || regRes.error?.message || '权限被安全软件拦截').trim();
+  return { ok: false, error: `写入开机自启失败: ${errDetail}` };
 }
 
 function inspectWebBridge(dataDir) {

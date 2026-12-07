@@ -11,6 +11,7 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSpawnSpec, killProcessTree } from '../lib/adapters.mjs';
@@ -78,9 +79,13 @@ function parseArgs(argv, dataDir) {
     const saved = readSettings(dataDir).lastWorkspaces || [];
     const cwd = process.cwd();
     const isInsidePlugin = cwd.toLowerCase() === PLUGIN_ROOT.toLowerCase();
-    validWorkspaces = (useSaved || isInsidePlugin) && saved.length > 0 ? dedupValid(saved) : dedupValid([cwd]);
+    const isSystemDir = process.platform === 'win32' && cwd.toLowerCase().startsWith((process.env.SystemRoot || 'c:\\windows').toLowerCase());
+    validWorkspaces = (useSaved || isInsidePlugin || isSystemDir) && saved.length > 0 ? dedupValid(saved) : dedupValid([cwd]);
     if (validWorkspaces.length === 0 && saved.length > 0) validWorkspaces = dedupValid(saved);
-    if (validWorkspaces.length === 0) validWorkspaces = [cwd];
+    if (validWorkspaces.length === 0) {
+      const safeHome = existsSync(join(homedir(), 'Desktop')) ? join(homedir(), 'Desktop') : homedir();
+      validWorkspaces = isSystemDir ? [safeHome] : [cwd];
+    }
   }
 
   return { workspaces: validWorkspaces, proxyPort, monitorPort, dryRun, openBrowser };

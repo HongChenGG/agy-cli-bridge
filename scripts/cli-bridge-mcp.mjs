@@ -433,7 +433,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
       return {
         content: [{ type: 'text', text: JSON.stringify({ status: apiRes.status, ok: apiRes.data?.ok !== false }) }],
         structuredContent: apiRes,
-        isError: apiRes.status >= 400
+        isError: false
       };
     }
     return makeToolResult({ ok: false, error: `Unknown tool: ${name}` }, true);

@@ -604,7 +604,29 @@ try {
   assert.equal(isRecoverableStreamDrop('fetch failed: ECONNRESET'), true);
   assert.equal(isRecoverableStreamDrop('Invalid API key 401'), false);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (20/20 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 21. Windows Auto-Start toggle round-trip (HKCU\Run + headless conhost, bypassing Huorong/Defender Startup .vbs EPERM)
+  if (process.platform === 'win32') {
+    const autoSrv = createBridgeMcpServer({ dataDir: routeDataDir });
+    const beforeSt = await autoSrv.handleToolCall('codepilot_app_api', { route: '/api/status' });
+    const wasAuto = Boolean(beforeSt.structuredContent?.data?.webBridge?.autoStart);
+    try {
+      const onRes = await autoSrv.handleToolCall('codepilot_app_api', { route: '/api/startup', body: { enabled: true } });
+      assert.equal(onRes.structuredContent?.status, 200, 'Enabling Windows auto-start must succeed with HTTP 200');
+      assert.equal(onRes.structuredContent?.data?.ok, true);
+      assert.equal(onRes.structuredContent?.data?.autoStart, true);
+
+      const offRes = await autoSrv.handleToolCall('codepilot_app_api', { route: '/api/startup', body: { enabled: false } });
+      assert.equal(offRes.structuredContent?.status, 200);
+      assert.equal(offRes.structuredContent?.data?.autoStart, false);
+    } finally {
+      if (wasAuto) {
+        await autoSrv.handleToolCall('codepilot_app_api', { route: '/api/startup', body: { enabled: true } });
+      }
+      autoSrv.shutdown();
+    }
+  }
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (21/21 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

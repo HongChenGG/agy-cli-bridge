@@ -1,6 +1,6 @@
 # 驭码 CodePilot (`agy-cli-bridge`)
 
-零外部依赖的 **「主脑规划验收 · 本地满血执行」Orchestrator 多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.4.0`）。
+零外部依赖的 **「主脑规划验收 · 本地满血执行」Orchestrator 多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.4.1`）。
 
 核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的官方满血编程 CLI 执行**——既保住架构上限，又把主模型额度消耗压降 **80%～95%**。
 
@@ -150,7 +150,7 @@ bash ./install.sh
   ```bash
   node scripts/self-test.mjs
   ```
-  看到 `[PASS] agy-cli-bridge self-test suite passed (20/20 suites green, ...)!` 即表示双协议 MCP 解析、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、代理自愈、断流自动续跑、Git 验收与智能协同路由全部正常。
+  看到 `[PASS] agy-cli-bridge self-test suite passed (21/21 suites green, ...)!` 即表示双协议 MCP 解析、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、代理自愈、断流自动续跑、开机自启防拦截、Git 验收与智能协同路由全部正常。
 
 ---
 
