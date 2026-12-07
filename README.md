@@ -11,6 +11,7 @@
     <img src="https://img.shields.io/badge/node-%3E%3D20-60a5fa?style=flat-square" alt="Node >= 20" />
     <img src="https://img.shields.io/badge/self--test-22%2F22%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
+    <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
 </div>
 
@@ -199,6 +200,13 @@ bash ./install.sh
   node scripts/self-test.mjs
   ```
   看到 `[PASS] agy-cli-bridge self-test suite passed (22/22 suites green, ...)!` 即表示双协议 MCP 解析、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、`NODE_USE_ENV_PROXY` 代理自愈、Claude BaseURL 自动修剪、断流自动续跑、开机自启防拦截、Git 验收与智能协同路由全部正常。
+
+---
+
+## 八、社区与友链认可
+
+* **[LINUX DO 社区 (linux.do)](https://linux.do)** —— 真诚、友善、团结、专业的技术与 AI 开发者社区（*Where Possible Begins*）
+* **[GitHub Issues & PR](https://github.com/HongChenGG/agy-cli-bridge/issues)** —— 欢迎反馈多引擎适配需求与提交改进
 
 ---
 

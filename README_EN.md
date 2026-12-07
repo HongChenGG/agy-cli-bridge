@@ -11,6 +11,7 @@
     <img src="https://img.shields.io/badge/node-%3E%3D20-60a5fa?style=flat-square" alt="Node >= 20" />
     <img src="https://img.shields.io/badge/self--test-22%2F22%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
+    <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
 </div>
 
@@ -169,6 +170,13 @@ node scripts/self-test.mjs
 ```
 
 Seeing `[PASS] agy-cli-bridge self-test suite passed (22/22 suites green, ...)!` confirms stdio/Content-Length MCP framing, Left-Sidebar MCP App CSP bundle, dashboard JS syntax, auth/Origin/Host security guards, atomic ledger backups, `NODE_USE_ENV_PROXY` proxy healing, Claude BaseURL sanitization, stream auto-continuation, Windows headless auto-start, `git diff` inspection, and Orchestrator routing are all healthy.
+
+---
+
+## 8. Community & Friendly Links
+
+* **[LINUX DO Community (linux.do)](https://linux.do)** — Sincere, friendly, united, and professional developer & AI community (*Where Possible Begins*)
+* **[GitHub Issues & PRs](https://github.com/HongChenGG/agy-cli-bridge/issues)** — Contributions and CLI adapter improvements welcome
 
 ---
 

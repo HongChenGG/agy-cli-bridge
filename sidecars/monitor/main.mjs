@@ -9,6 +9,9 @@ import { findBinaryOnPath, killProcessTree, syncDshHeadlessConfig } from '../../
 import { createCliBridgeRunner } from '../../lib/runner.mjs';
 import { clearFinishedTasks, isProcessAlive, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
 
+process.stdout?.on?.('error', () => {});
+process.stderr?.on?.('error', () => {});
+
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WEB_LAUNCHER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs');
 const MCP_APP_BRIDGE_FILE = join(PLUGIN_ROOT, 'lib', 'mcp-app-bridge.min.js');
@@ -252,14 +255,19 @@ async function startWebBridge(targetWorkspaces, dataDir) {
   const isNodeExe = /^node(?:\.exe)?$/i.test(nodeBin.split(/[\\/]/).pop() || '');
   const launcherArgs = [WEB_LAUNCHER_SCRIPT, '--no-monitor'];
   for (const d of dirs) launcherArgs.push('--workspace', d);
-  const child = spawn(nodeBin, launcherArgs, {
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const conhostExe = process.platform === 'win32' ? join(sysRoot, 'System32', 'conhost.exe') : '';
+  const useConhost = Boolean(conhostExe && existsSync(conhostExe));
+  const spawnBin = useConhost ? conhostExe : nodeBin;
+  const spawnArgs = useConhost ? ['--headless', nodeBin, ...launcherArgs] : launcherArgs;
+  const child = spawn(spawnBin, spawnArgs, {
     cwd: dirs[0],
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
     env: {
       ...process.env,
-      ...(isNodeExe ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
+      ...((useConhost || isNodeExe) ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
       AGY_CLI_BRIDGE_DATA_DIR: dataDir
     }
   });
@@ -1473,6 +1481,11 @@ export function renderHtml({ mcpApp = false } = {}) {
   </div>
 
   <section class="task-list" id="task-list"></section>
+
+  <footer style="margin-top:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.05);display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--text-muted);">
+    <span>驭码 CodePilot · Zero-Dependency MIT Open Source</span>
+    <span>社区友链：<a href="https://linux.do" target="_blank" rel="noopener noreferrer" style="color:#fbbf24;text-decoration:none;font-weight:600;">LINUX DO</a> · <a href="https://github.com/HongChenGG/agy-cli-bridge" target="_blank" rel="noopener noreferrer" style="color:var(--dsh);text-decoration:none;">GitHub</a></span>
+  </footer>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -3179,7 +3192,9 @@ if (isMainModule()) {
   if (targetPort > 0) {
     const started = await startMonitorServer({ port: targetPort });
     if (cliPort > 0 || started.standaloneMode) {
-      process.stdout.write(`驭码 CodePilot 面板已启动: http://127.0.0.1:${started.port}/?token=${started.token}\n`);
+      try {
+        process.stdout.write(`驭码 CodePilot 面板已启动: http://127.0.0.1:${started.port}/?token=${started.token}\n`);
+      } catch {}
     }
     const stop = async () => {
       await started.close();
