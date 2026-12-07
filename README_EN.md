@@ -17,6 +17,10 @@
 
 ---
 
+<p align="center">
+  <img src="./assets/dashboard-preview.png" width="880" alt="CodePilot Live Dashboard Preview" />
+</p>
+
 **Core Philosophy:** Let your frontier "Brain" model (**Antigravity 2.0**, **Web Gemini / ChatGPT / Claude**, **Cursor**, **Windsurf**, **Muse Code**) focus strictly on **architecture planning, high-taste single-file UI design, hard debugging, and `git diff` code review**, while delegating multi-file coding, refactoring, linting, and test-fix loops to a **single local native coding CLI** (**DSH**, **Pi**, **Claude Code**, **OpenAI Codex**, **OpenCode**, or **Gemini CLI**).
 
 You keep frontier architectural quality while **slashing frontier quota consumption by 80%–95%** and sustaining **93%–98% KV prompt cache hit rates** on the local executor.

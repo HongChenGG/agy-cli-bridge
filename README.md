@@ -17,6 +17,10 @@
 
 ---
 
+<p align="center">
+  <img src="./assets/dashboard-preview.png" width="880" alt="驭码 CodePilot 实机控制台预览" />
+</p>
+
 核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读、高审美单文件创作与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的满血编程 CLI 执行**——既保住顶层架构与审美上限，又把主模型额度消耗压降 **80%～95%**，同时让本地引擎维持 **93%～98% 的 KV 提示词缓存命中率**。
 
 ```mermaid
