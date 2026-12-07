@@ -6,7 +6,7 @@
     <a href="./README.md"><strong>简体中文</strong></a> · <a href="./README_EN.md">English</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.4.2-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.4.3-38e8ff?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-60a5fa?style=flat-square" alt="Node >= 20" />
     <img src="https://img.shields.io/badge/self--test-22%2F22%20passing-22c55e?style=flat-square" alt="Self Test" />

@@ -10,4 +10,4 @@
    - **单编译器同会话铁律**：同一个需求严禁拆给两个不同的本地 CLI（避免上下文割裂、缓存归零与文件踩踏）；如需微调返工，传回原 `sessionId` 复用缓存续改。
 3. **干不了自动接管兜底（Escalation 闭环）**：
    - 若返回 `stillRunning: true`，用 `cli_worker_run({ taskId, waitOnly: true })` 继续等待；完成后用 `cli_workspace_diff({ cwd })` 复核 `git diff`；
-   - **一旦返回 `escalated: true`（本地模型遇到硬骨头主动举手交回）、执行失败，或验收发现本地模型改偏了核心逻辑，主模型必须立即停止外派，亲自接管把难题改完！** 首次派发可附带 `[驭码](sidecar://agy-cli-bridge/monitor/)`。
+   - **一旦返回 `escalated: true`（本地模型遇到硬骨头主动举手交回）、执行失败，或验收发现本地模型改偏了核心逻辑，主模型必须立即停止外派，亲自接管把难题改完！** 如用户需打开驭码监控/配置面板，直接调用 `codepilot_dashboard`（传 `openBrowser: true` 可弹出浏览器全屏面板，切勿输出在 VS Code 中失效的 `sidecar://` 链接）。

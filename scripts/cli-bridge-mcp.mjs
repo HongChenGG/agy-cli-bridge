@@ -1,13 +1,93 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
+import { findBinaryOnPath, inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
 import { createCliBridgeRunner, DEFAULT_WAIT_MS } from '../lib/runner.mjs';
 import { clearFinishedTasks, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
+const MONITOR_SCRIPT = join(PLUGIN_ROOT, 'sidecars', 'monitor', 'main.mjs');
+
+function probeLocalPort(port, timeoutMs = 180) {
+  return new Promise(resolveProbe => {
+    const sock = net.createConnection({ host: '127.0.0.1', port });
+    let done = false;
+    const finish = ok => {
+      if (done) return;
+      done = true;
+      try { sock.destroy(); } catch {}
+      resolveProbe(ok);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+  });
+}
+
+function openExternalBrowser(url) {
+  if (!url || !/^https?:\/\/127\.0\.0\.1:\d+\//i.test(url)) return false;
+  try {
+    if (process.platform === 'win32') {
+      const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `start "" "${url}"`], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.unref?.();
+      return true;
+    }
+    const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+    const child = spawn(opener, [url], { detached: true, stdio: 'ignore' });
+    child.unref?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureStandaloneDashboardUrl(dataDir, { autoSpawn = false, openBrowser = false } = {}) {
+  const port = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890) || 3890;
+  let alive = await probeLocalPort(port);
+  if (!alive && (autoSpawn || openBrowser)) {
+    try {
+      const nodeBin = findBinaryOnPath('node') || process.execPath;
+      const isNodeExe = /^node(?:\.exe)?$/i.test(nodeBin.split(/[\\/]/).pop() || '');
+      const child = spawn(nodeBin, [MONITOR_SCRIPT, '--port', String(port)], {
+        cwd: PLUGIN_ROOT,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          ...(isNodeExe ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
+          AGY_CLI_BRIDGE_DATA_DIR: dataDir
+        }
+      });
+      child.unref?.();
+      for (let i = 0; i < 10; i++) {
+        await new Promise(r => setTimeout(r, 80));
+        if (await probeLocalPort(port)) {
+          alive = true;
+          break;
+        }
+      }
+    } catch {}
+  }
+  const tokenFile = join(dataDir, 'standalone-token.txt');
+  let token = '';
+  try {
+    if (existsSync(tokenFile)) token = readFileSync(tokenFile, 'utf8').trim();
+  } catch {}
+  if (!token) return { alive, url: '' };
+  const url = `http://127.0.0.1:${port}/?token=${token}`;
+  const opened = openBrowser ? openExternalBrowser(url) : false;
+  return { alive, url, opened };
+}
 
 function readPluginVersion() {
   try {
@@ -28,10 +108,15 @@ export const MCP_APP_TOOLS = [
   {
     name: 'codepilot_dashboard',
     title: '驭码',
-    description: '打开驭码 (CodePilot) 全屏控制台，查看本地 CLI 实时任务、Token 与缓存统计看板、切换全量本地模型或挂载工作区目录。',
+    description: '打开驭码 (CodePilot) 可视化控制台（支持 VS Code 插件分栏/对话内嵌 MCP App 与 Antigravity 左侧栏全屏控制台，并自动确保独立网页控制台可用；若传入 openBrowser: true，还会直接在系统浏览器弹出全屏面板）。',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        openBrowser: {
+          type: 'boolean',
+          description: 'Optional: also pop open the full-screen standalone dashboard (http://127.0.0.1:3890) in the system default browser.'
+        }
+      },
       additionalProperties: false
     },
     _meta: {
@@ -40,6 +125,7 @@ export const MCP_APP_TOOLS = [
       },
       'com.google.antigravity/ui': {
         entrypoints: [
+          { type: 'aux_pane', title: '驭码控制台' },
           { type: 'global', title: '驭码' }
         ]
       }
@@ -417,8 +503,16 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
         runner,
         dataDir
       });
+      const isDefaultDataDir = dataDir === resolveDataDir('');
+      const standalone = await ensureStandaloneDashboardUrl(dataDir, {
+        autoSpawn: isDefaultDataDir,
+        openBrowser: Boolean(args?.openBrowser)
+      });
+      const linkNote = standalone.url
+        ? `（也可在浏览器全屏打开：[驭码独立控制台](${standalone.url})${standalone.opened ? ' —— 已自动在浏览器弹出' : ''}）`
+        : '';
       return {
-        content: [{ type: 'text', text: '驭码 CodePilot 全屏控制台已打开。' }],
+        content: [{ type: 'text', text: `驭码 CodePilot 控制台已打开${linkNote}。请直接把上述 http://127.0.0.1 独立控制台链接一并贴给用户方便点击（切勿输出在 VS Code 插件中不可点击的 sidecar:// 链接）。` }],
         structuredContent: snap.data,
         isError: false
       };

@@ -32,11 +32,9 @@ Check active `rules/AGENTS.md` (or `cli_list_engines` -> `routing`):
    - Terminates a running CLI task cleanly by `taskId` or `sessionId`.
 5. **`cli_sync_dsh_config`**
    - Syncs `~/.dsh/profiles/desktop` (or `web`) routes into `headless` (zero secret exposure), or updates `defaultEngine`, `routingMode`, `fastEngine`, `heavyEngine`, `engineModels`, and `dshReasoningEffort`.
+6. **`codepilot_dashboard`**
+   - Opens the interactive `驭码` (CodePilot) visual dashboard directly inside the IDE / VS Code Antigravity Extension (`MCP App` inline / `aux_pane` / `global` view) and returns a clickable `http://127.0.0.1:3890/?token=...` standalone web link. Pass `{ openBrowser: true }` to pop it open directly in the system default browser.
 
-## 3. Live Monitor Panel Pill
+## 3. Opening the Visual Dashboard (VS Code & Desktop Compatible)
 
-When dispatching a task via `cli_worker_run`, you may surface a one-click pill so the user can open the right-side live progress & configuration panel:
-
-```markdown
-[驭码](sidecar://agy-cli-bridge/monitor/)
-```
+When the user asks to open the `驭码` settings/monitor panel (or wants to switch models / inspect live tasks visually), call **`codepilot_dashboard`** (pass `openBrowser: true` if they want a full-screen browser window) and include the returned `http://127.0.0.1:3890/?token=...` link. Do **NOT** emit `sidecar://` links in VS Code Extension environments where plugin sidecars are inactive.

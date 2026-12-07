@@ -568,7 +568,10 @@ try {
   const dashTool = appTools.find(t => t.name === 'codepilot_dashboard');
   const rpcTool = appTools.find(t => t.name === 'codepilot_app_api');
   assert.ok(dashTool && dashTool._meta?.ui?.resourceUri === 'ui://codepilot/app.html');
-  assert.deepEqual(dashTool._meta?.['com.google.antigravity/ui']?.entrypoints, [{ type: 'global', title: '驭码' }]);
+  assert.deepEqual(dashTool._meta?.['com.google.antigravity/ui']?.entrypoints, [
+    { type: 'aux_pane', title: '驭码控制台' },
+    { type: 'global', title: '驭码' }
+  ]);
   assert.deepEqual(rpcTool?._meta?.ui?.visibility, ['app']);
 
   await mcpAppSrv.dispatchMessage({ jsonrpc: '2.0', id: 103, method: 'resources/list' });
