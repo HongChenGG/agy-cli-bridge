@@ -39,7 +39,7 @@ import {
   upsertTask,
   writeSettings
 } from '../lib/store.mjs';
-import { createCliBridgeRunner, detectEscalationSignal } from '../lib/runner.mjs';
+import { createCliBridgeRunner, detectEscalationSignal, isRecoverableStreamDrop, normalizeWorkerEnv } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
@@ -592,7 +592,19 @@ try {
   assert.equal(rpcCallRes.structuredContent?.status, 200);
   mcpAppSrv.shutdown();
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (19/19 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 20. SOCKS-to-HTTP Proxy Env Normalization + Stream-Drop Auto-Continuation Detection
+  const normEnv = normalizeWorkerEnv({
+    ALL_PROXY: 'socks5://127.0.0.1:7897',
+    HTTPS_PROXY: 'http://127.0.0.1:7897'
+  }, { DSH_PERMISSION_MODE: 'workspace-write' });
+  assert.equal(normEnv.ALL_PROXY, 'http://127.0.0.1:7897', 'SOCKS ALL_PROXY must rewrite to HTTP proxy so Node/DSH CLI does not fall back to direct connection');
+  const strippedSocksEnv = normalizeWorkerEnv({ all_proxy: 'socks5://127.0.0.1:1080' }, {});
+  assert.equal(strippedSocksEnv.all_proxy, undefined);
+  assert.equal(isRecoverableStreamDrop('Provider finish_reason: error'), true);
+  assert.equal(isRecoverableStreamDrop('fetch failed: ECONNRESET'), true);
+  assert.equal(isRecoverableStreamDrop('Invalid API key 401'), false);
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (20/20 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
