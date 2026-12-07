@@ -1,6 +1,6 @@
 # 驭码 CodePilot (`agy-cli-bridge`)
 
-零外部依赖的 **「主脑规划验收 · 本地满血执行」Orchestrator 多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.4.1`）。
+零外部依赖的 **「主脑规划验收 · 本地满血执行」Orchestrator 多引擎编程指挥舱 & 全平台 MCP 桥接器**（`v1.4.2`）。
 
 核心理念：**让高智商主模型（Antigravity / 网页版 Gemini、ChatGPT、Claude / Muse Code / Cursor 等）只负责「架构规划、代码阅读与 `git diff` 验收」，把繁重的多文件编码、重构、ESLint 修复与自动化测试闭环一键派发给本机已安装的官方满血编程 CLI 执行**——既保住架构上限，又把主模型额度消耗压降 **80%～95%**。
 

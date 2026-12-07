@@ -22,6 +22,7 @@ import {
   inspectWorkspaceDiff,
   parseDshModelOverride,
   parseDshModelsCatalog,
+  readClaudeSanitizedBaseUrlOverride,
   readVersionFromPackageJson,
   resolveWindowsCmdShim,
   syncDshHeadlessConfig
@@ -510,7 +511,7 @@ try {
   const mcp2 = createBridgeMcpServer({ dataDir: routeDataDir });
   const mcpCfgRes = await mcp2.handleToolCall('cli_sync_dsh_config', {
     routingMode: 'delegate',
-    engineModels: { pi: 'HongChen/claude-sonnet-5-5-high' }
+    engineModels: { pi: 'custom/deepseek-v4.1-flash' }
   });
   assert.equal(mcpCfgRes.isError, false);
   const mcpCfgParsed = JSON.parse(mcpCfgRes.content[0].text);
@@ -592,17 +593,25 @@ try {
   assert.equal(rpcCallRes.structuredContent?.status, 200);
   mcpAppSrv.shutdown();
 
-  // 20. SOCKS-to-HTTP Proxy Env Normalization + Stream-Drop Auto-Continuation Detection
+  // 20. SOCKS-to-HTTP Proxy Env Normalization + NODE_USE_ENV_PROXY + Stream-Drop Auto-Continuation Detection
   const normEnv = normalizeWorkerEnv({
     ALL_PROXY: 'socks5://127.0.0.1:7897',
     HTTPS_PROXY: 'http://127.0.0.1:7897'
   }, { DSH_PERMISSION_MODE: 'workspace-write' });
   assert.equal(normEnv.ALL_PROXY, 'http://127.0.0.1:7897', 'SOCKS ALL_PROXY must rewrite to HTTP proxy so Node/DSH CLI does not fall back to direct connection');
+  assert.equal(normEnv.NODE_USE_ENV_PROXY, '1', 'Node 22/24 built-in fetch requires NODE_USE_ENV_PROXY=1 when HTTP_PROXY/HTTPS_PROXY is present');
+  assert.equal(normEnv.NO_PROXY, 'localhost,127.0.0.1,::1');
+  const explicitNoProxyEnv = normalizeWorkerEnv({ HTTPS_PROXY: 'http://127.0.0.1:7897', NODE_USE_ENV_PROXY: '0' }, {});
+  assert.equal(explicitNoProxyEnv.NODE_USE_ENV_PROXY, '0');
   const strippedSocksEnv = normalizeWorkerEnv({ all_proxy: 'socks5://127.0.0.1:1080' }, {});
   assert.equal(strippedSocksEnv.all_proxy, undefined);
+  assert.equal(strippedSocksEnv.NODE_USE_ENV_PROXY, undefined);
   assert.equal(isRecoverableStreamDrop('Provider finish_reason: error'), true);
   assert.equal(isRecoverableStreamDrop('fetch failed: ECONNRESET'), true);
+  assert.equal(isRecoverableStreamDrop('Connection error.'), true);
   assert.equal(isRecoverableStreamDrop('Invalid API key 401'), false);
+  assert.equal(isRecoverableStreamDrop('unexpected status 402 Payment Required'), false);
+  assert.equal(isRecoverableStreamDrop('[claude-code:unrecognized_model] 404 model_not_found'), false);
 
   // 21. Windows Auto-Start toggle round-trip (HKCU\Run + headless conhost, bypassing Huorong/Defender Startup .vbs EPERM)
   if (process.platform === 'win32') {
@@ -626,7 +635,41 @@ try {
     }
   }
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (21/21 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 22. Claude Code CC-Switch BaseURL /v1 Auto-Sanitization + [1m] Suffix Stripping + Third-Party Cost Accuracy
+  const fakeClaudeHome = join(tempRoot, 'claude-home');
+  mkdirSync(join(fakeClaudeHome, '.claude'), { recursive: true });
+  writeFileSync(join(fakeClaudeHome, '.claude', 'settings.json'), JSON.stringify({
+    env: {
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com/v1/',
+      ANTHROPIC_AUTH_TOKEN: 'sk-test-never-leak'
+    }
+  }), 'utf8');
+  assert.equal(readClaudeSanitizedBaseUrlOverride(fakeClaudeHome), 'https://gateway.example.com');
+  const claudePatched = buildEngineLaunch({
+    engine: 'claude',
+    binPath: 'claude.exe',
+    prompt: 'hello',
+    cwd: tempRoot,
+    model: 'deepseek-v4.1-flash[1m]',
+    claudeHome: fakeClaudeHome,
+    tempDir: join(tempRoot, 'claude-tmp')
+  });
+  assert.ok(claudePatched.args.includes('--settings') && claudePatched.cleanupFile && existsSync(claudePatched.cleanupFile));
+  assert.ok(claudePatched.args.includes('deepseek-v4.1-flash') && !claudePatched.args.includes('deepseek-v4.1-flash[1m]'));
+  const patchJson = JSON.parse(spawnSync(process.execPath, ['-e', `console.log(require('fs').readFileSync(${JSON.stringify(claudePatched.cleanupFile)}, 'utf8'))`], { encoding: 'utf8' }).stdout);
+  assert.deepEqual(patchJson, { env: { ANTHROPIC_BASE_URL: 'https://gateway.example.com' } }, 'Patch file must contain only sanitized ANTHROPIC_BASE_URL and zero auth tokens');
+
+  const claudeThirdPartyTask = { step: 0, phase: 'starting', model: 'deepseek-v4.1-flash', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
+  applyEngineJsonEvent('claude', {
+    type: 'result',
+    total_cost_usd: 0.3044,
+    modelUsage: { 'deepseek-v4.1-flash': { costUSD: 0.3044, costBasis: 'unknown' } },
+    usage: { input_tokens: 60000, cache_read_input_tokens: 0, output_tokens: 100 },
+    result: 'CLAUDE_OK'
+  }, claudeThirdPartyTask);
+  assert.equal(claudeThirdPartyTask.usage.costUsd, undefined, 'Claude synthetic Opus cost must be ignored for unknown/third-party models so DeepSeek pricing applies');
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (22/22 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
