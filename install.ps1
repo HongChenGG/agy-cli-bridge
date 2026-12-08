@@ -43,7 +43,11 @@ if (Test-Path $npmGlobalBin) {
       $dshObj = $dshJson | ConvertFrom-Json
       if ($dshObj.nodeExe -and $dshObj.binJs) {
         $dshCmdPath = Join-Path $npmGlobalBin "dsh.cmd"
-        "@ECHO off`r`n`"$($dshObj.nodeExe)`" `"$($dshObj.binJs)`" %*`r`n" | Set-Content -Path $dshCmdPath -Encoding ASCII
+        if ($dshObj.isElectronHost) {
+          "@ECHO off`r`nsetlocal DisableDelayedExpansion`r`nset `"ELECTRON_RUN_AS_NODE=1`"`r`n`"$($dshObj.nodeExe)`" --expose-internals `"$($dshObj.binJs)`" %*`r`nexit /b %errorlevel%`r`n" | Set-Content -Path $dshCmdPath -Encoding ASCII
+        } else {
+          "@ECHO off`r`n`"$($dshObj.nodeExe)`" `"$($dshObj.binJs)`" %*`r`n" | Set-Content -Path $dshCmdPath -Encoding ASCII
+        }
         Write-Host "[OK] 已自动桥接 DeepSeek Harness 桌面版 CLI -> $dshCmdPath" -ForegroundColor Green
       }
     }
