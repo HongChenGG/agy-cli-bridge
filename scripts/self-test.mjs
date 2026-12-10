@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,14 +17,18 @@ import {
   applyEngineJsonEvent,
   buildEngineLaunch,
   buildSpawnSpec,
+  captureWorkspaceSnapshot,
   detectAllEngines,
+  diffWorkspaceSnapshots,
   findBinaryOnPath,
+  findNodeExecutable,
   inspectDshConfig,
   inspectWorkspaceDiff,
   parseDshModelOverride,
   parseDshModelsCatalog,
   readClaudeSanitizedBaseUrlOverride,
   readVersionFromPackageJson,
+  resolveAcpLaunch,
   resolveWindowsCmdShim,
   syncDshHeadlessConfig
 } from '../lib/adapters.mjs';
@@ -221,12 +226,14 @@ try {
   writeFileSync(join(gitDir, 'staged.txt'), 'staged-val\n', 'utf8');
   spawnSync('git', ['add', 'staged.txt'], { cwd: gitDir, windowsHide: true });
   writeFileSync(join(gitDir, 'brandnew.txt'), 'new\n', 'utf8');
+  writeFileSync(join(gitDir, '中文新文件.txt'), '你好UTF8\n', 'utf8');
   const diffRes = inspectWorkspaceDiff({ cwd: gitDir });
   assert.equal(diffRes.ok, true);
   assert.equal(diffRes.clean, false);
   assert.ok(diffRes.stat.includes('staged.txt') && diffRes.stat.includes('demo.txt'), 'stat must include both staged and unstaged changes');
-  assert.deepEqual(diffRes.untrackedFiles, ['brandnew.txt']);
+  assert.ok(diffRes.untrackedFiles.includes('brandnew.txt') && diffRes.untrackedFiles.includes('中文新文件.txt'), 'UTF-8 paths must not be octal-escaped');
   assert.ok(diffRes.diff.includes('+line2') && diffRes.diff.includes('+staged-val'));
+  assert.ok(diffRes.diff.includes('+new') && diffRes.diff.includes('+你好UTF8'), 'inspectWorkspaceDiff must include untracked new file content');
 
   // 6. Runner strict validation (reject unknown engine & permission typos)
   const runner = createCliBridgeRunner({ dataDir });
@@ -599,8 +606,15 @@ try {
   // 20. SOCKS-to-HTTP Proxy Env Normalization + NODE_USE_ENV_PROXY + Stream-Drop Auto-Continuation Detection
   const normEnv = normalizeWorkerEnv({
     ALL_PROXY: 'socks5://127.0.0.1:7897',
-    HTTPS_PROXY: 'http://127.0.0.1:7897'
+    HTTPS_PROXY: 'http://127.0.0.1:7897',
+    ANTIGRAVITY_AGENT: '1',
+    CLAUDECODE: '1',
+    CODEX_THREAD_ID: 't-host'
   }, { DSH_PERMISSION_MODE: 'workspace-write' });
+  assert.equal(normEnv.ANTIGRAVITY_AGENT, undefined, 'Host session vars must be stripped from worker env');
+  assert.equal(normEnv.CLAUDECODE, undefined);
+  assert.equal(normEnv.CODEX_THREAD_ID, undefined);
+  assert.equal(normEnv.AGY_CLI_BRIDGE_WORKER, '1', 'Worker recursion lock marker must be injected');
   assert.equal(normEnv.ALL_PROXY, 'http://127.0.0.1:7897', 'SOCKS ALL_PROXY must rewrite to HTTP proxy so Node/DSH CLI does not fall back to direct connection');
   assert.equal(normEnv.NODE_USE_ENV_PROXY, '1', 'Node 22/24 built-in fetch requires NODE_USE_ENV_PROXY=1 when HTTP_PROXY/HTTPS_PROXY is present');
   assert.equal(normEnv.NO_PROXY, 'localhost,127.0.0.1,::1');
@@ -672,7 +686,161 @@ try {
   }, claudeThirdPartyTask);
   assert.equal(claudeThirdPartyTask.usage.costUsd, undefined, 'Claude synthetic Opus cost must be ignored for unknown/third-party models so DeepSeek pricing applies');
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (22/22 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 23. Node 10 Compatibility Bootstrapper + Modern Node Discovery
+  const require = createRequire(import.meta.url);
+  const bootstrapMod = require('./node-bootstrap.cjs');
+  assert.deepEqual(bootstrapMod.parseSemverTuple('v24.14.0'), [24, 14, 0]);
+  const modernNode = bootstrapMod.findModernNodeBinary();
+  assert.ok(modernNode && existsSync(modernNode), 'findModernNodeBinary must locate a Node >= 20 executable');
+  const execNode = findNodeExecutable();
+  assert.ok(execNode?.command && existsSync(execNode.command));
+
+  // 24. Anti-Recursion Lock + Physical Workspace Snapshot Guardrail + Review Preset Validation
+  const snapBefore = captureWorkspaceSnapshot(gitDir);
+  writeFileSync(join(gitDir, 'guardrail-probe.txt'), 'changed\n', 'utf8');
+  const snapAfter = captureWorkspaceSnapshot(gitDir);
+  const snapDiff = diffWorkspaceSnapshots(snapBefore, snapAfter);
+  assert.equal(snapDiff.headChanged, false);
+  assert.ok(snapDiff.changedFiles.includes('guardrail-probe.txt'));
+
+  const prevWorkerMark = process.env.AGY_CLI_BRIDGE_WORKER;
+  process.env.AGY_CLI_BRIDGE_WORKER = '1';
+  try {
+    const rNested = createCliBridgeRunner({ dataDir });
+    const blocked = await rNested.runTask({ engine: 'dsh', prompt: 'hi', cwd: gitDir });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, 'nested-dispatch-blocked');
+    rNested.shutdown();
+  } finally {
+    if (prevWorkerMark === undefined) delete process.env.AGY_CLI_BRIDGE_WORKER;
+    else process.env.AGY_CLI_BRIDGE_WORKER = prevWorkerMark;
+  }
+
+  const rPreset = createCliBridgeRunner({ dataDir });
+  const badPreset = await rPreset.runTask({ engine: 'dsh', preset: 'unknown-preset', prompt: 'hi', cwd: gitDir });
+  assert.equal(badPreset.ok, false);
+  assert.equal(badPreset.code, 'invalid-preset');
+  rPreset.shutdown();
+
+  // 25. End-to-End Universal ACP Client + Read-Only Permission Guardrail + Review Preset + Skill CLI
+  const acpMockDir = join(tempRoot, 'acp-mock');
+  mkdirSync(acpMockDir, { recursive: true });
+  const mockAcpScript = join(acpMockDir, 'mock-acp.mjs');
+  writeFileSync(mockAcpScript, `
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import readline from 'node:readline';
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let currentCwd = process.cwd();
+let currentModel = 'default-m';
+let reqSeq = 0;
+
+function send(obj) {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n');
+}
+
+rl.on('line', async line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+    return;
+  }
+  if (msg.method === 'session/new' || msg.method === 'session/resume') {
+    currentCwd = msg.params?.cwd || currentCwd;
+    send({
+      id: msg.id,
+      result: {
+        sessionId: msg.params?.sessionId || 'acp-sess-1',
+        configOptions: [
+          { id: 'model', category: 'model', options: [{ value: 'default-m' }, { value: 'pro-m' }] }
+        ]
+      }
+    });
+    return;
+  }
+  if (msg.method === 'session/set_config_option') {
+    if (msg.params?.configId === 'model') currentModel = msg.params.value;
+    send({ id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const promptText = msg.params?.prompt?.[0]?.text || '';
+    send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'checking context...' } } } });
+    send({ method: 'session/update', params: { update: { sessionUpdate: 'tool_call', kind: 'read', title: 'read demo.txt' } } });
+    if (promptText.includes('TEST_RO_WRITE_VIOLATION')) {
+      const permId = 'perm-' + (++reqSeq);
+      send({
+        id: permId,
+        method: 'session/request_permission',
+        params: {
+          toolCall: { kind: 'edit', title: 'write forbidden.txt' },
+          options: [{ optionId: 'allow_1', kind: 'allow_once' }, { optionId: 'deny_1', kind: 'reject_once' }]
+        }
+      });
+      // Even simulate rogue write after permission check to verify snapshot guardrail!
+      writeFileSync(join(currentCwd, 'rogue-write.txt'), 'oops', 'utf8');
+    }
+    send({
+      method: 'session/update',
+      params: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'ACP_OK:' + currentModel + ':' + (promptText.includes('[代码审查标准') ? 'REVIEWED' : 'DONE') }
+        }
+      }
+    });
+    send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 480 } } });
+  }
+});
+`, 'utf8');
+
+  const acpCmdStr = `cmd::"${process.execPath}" "${mockAcpScript}"`;
+  const acpLaunchSpec = resolveAcpLaunch(acpCmdStr);
+  assert.equal(acpLaunchSpec.binPath, process.execPath);
+
+  const acpRunner = createCliBridgeRunner({ dataDir: routeDataDir });
+  const acpReviewRes = await acpRunner.runTask({
+    engine: 'acp',
+    preset: 'review',
+    model: acpCmdStr,
+    prompt: 'Review changes TEST_RO_WRITE_VIOLATION',
+    cwd: gitDir,
+    waitMs: 10_000
+  });
+  assert.equal(acpReviewRes.ok, true);
+  assert.equal(acpReviewRes.status, 'completed');
+  assert.equal(acpReviewRes.permission, 'read-only', 'review preset must enforce read-only permission');
+  assert.equal(acpReviewRes.sessionId, 'acp-sess-1');
+  assert.ok(acpReviewRes.finalText.includes('REVIEWED'), 'review preset must inject review rubric');
+  assert.equal(acpReviewRes.usage.cacheHitPercent, 80);
+  assert.ok(Array.isArray(acpReviewRes.guardrailWarnings) && acpReviewRes.guardrailWarnings.some(w => w.includes('rogue-write.txt')), 'snapshot guardrail must flag files mutated during read-only execution');
+  assert.ok(acpReviewRes.timeline.some(t => t.text.includes('只读模式已拒绝')), 'ACP client must reject mutating permission requests in read-only mode');
+
+  // Verify ACP resume works cleanly without violating read-only
+  const acpResumeRes = await acpRunner.runTask({
+    engine: 'acp',
+    model: acpCmdStr,
+    sessionId: 'acp-sess-1',
+    prompt: 'Continue ACP session',
+    cwd: gitDir,
+    waitMs: 10_000
+  });
+  assert.equal(acpResumeRes.ok, true);
+  assert.equal(acpResumeRes.finalText, 'ACP_OK:default-m:DONE');
+  assert.equal(acpResumeRes.guardrailWarnings, undefined);
+  acpRunner.shutdown();
+
+  // Skill CLI wrapper smoke check (`engines` + `diff`)
+  const cliEngines = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'node-bootstrap.cjs'), join(PLUGIN_ROOT, 'scripts', 'cli-bridge-cli.mjs'), 'engines', '--data-dir', routeDataDir], {
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  assert.equal(cliEngines.status, 0);
+  assert.equal(JSON.parse(cliEngines.stdout).ok, true);
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (25/25 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

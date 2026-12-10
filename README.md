@@ -6,10 +6,10 @@
     <a href="./README.md"><strong>简体中文</strong></a> · <a href="./README_EN.md">English</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.4.3-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.5.0-38e8ff?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
-    <img src="https://img.shields.io/badge/node-%3E%3D20-60a5fa?style=flat-square" alt="Node >= 20" />
-    <img src="https://img.shields.io/badge/self--test-22%2F22%20passing-22c55e?style=flat-square" alt="Self Test" />
+    <img src="https://img.shields.io/badge/node-%3E%3D20%20(Node10%20auto--switch)-60a5fa?style=flat-square" alt="Node >= 20" />
+    <img src="https://img.shields.io/badge/self--test-25%2F25%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
     <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
@@ -59,6 +59,7 @@ flowchart LR
 | **Claude Code (`claude`)** | `claude -p --output-format stream-json` | 原生 `stream-json` 流式遥测、CC Switch 第三方网关无缝兼容与 `--resume` 上下文续接 |
 | **OpenCode (`opencode`)** | `opencode run --format json` | 多模型开源编程 CLI（超长指令自动转 `--file` 防命令行截断） |
 | **Gemini CLI (`gemini`)** | `gemini --output-format stream-json` | Google 官方命令行引擎（支持 `--approval-mode yolo` 与 `--resume` 会话续接） |
+| **Universal ACP (`acp`)** | `ACP JSON-RPC 2.0 (stdio)` | 免适配通吃支持 ACP 的国产/开源 CLI（`kimi`、`qwen`、`codebuddy`、`mcode`、`hermes`、`grok` 或 `cmd::自定义命令`），自带只读权限协议拦截 |
 
 > 本机只需安装其中任意 **1 个或多个** CLI 即可使用；可视化面板会自动点亮本机已安装的引擎，点卡片即可一键切换默认执行器。
 
@@ -93,13 +94,15 @@ flowchart LR
   * **Claude Code `/v1/v1/messages` 404 自动修剪**：当检测到 `~/.claude/settings.json` 中 `ANTHROPIC_BASE_URL` 误带 OpenAI 风格的 `/v1` 尾缀时，自动通过临时 `--settings` 无感去尾缀（全程不读取、不触碰任何 API Key / Auth Token），并自动剥离 `[1m]` 模型后缀；
   * **第三方模型防虚高计费**：自动屏蔽 Claude Code 对未知第三方模型按官方 Opus（$5/M）虚算 18 倍的假账单，改按真实模型费率精准记账。
 * **📁 弹窗选工作区 + 🌐 零黑框网页桥 + 🚀 防拦截开机静默自启**：内置原生文件夹选择框、一键导出 `.md` 网页协作指令，以及基于 `HKCU\Run` + `conhost --headless` 的 Windows 无黑框开机自启（彻底规避火绒 / Windows Defender 对启动目录 `.vbs` 脚本的拦截报错）。
-* **📊 永久 Token 与缓存省费统计看板 + ⚡ `cli_workspace_diff` 秒级只读验收**：按**今日 / 历史累计 / 分引擎明细**永久记账（清空任务列表不丢账本），0.1 秒直出工作区 `git status` + `git diff` 供主脑逐行审查。
+* **🛡️ 物理快照护栏 + 递归防套娃 + 只读 `review` 模式**：执行前后自动采集 Git HEAD 与文件物理快照，拦截并提示只读越权改动与未授权 `git commit`；自动剥离宿主会话环境变量并注入防递归锁；支持 `preset: "review"` 一键只读交叉代码审查（自动打包含**未跟踪新建文件**与中文路径的完整 `git diff`）。
+* **♻️ 全局 Node 10 老项目零冲突共存（`node-bootstrap.cjs`）**：即使日常终端用 `nvm use 10` 锁定老项目环境，插件入口与安装脚本也能在 Node 10 下无感定位并热切至本机 NVM / fnm / Volta / DSH 自带的 Node >= 20 运行时，无需来回 `nvm use`。
+* **📊 永久 Token 与缓存省费统计看板 + ⚡ `cli_workspace_diff` 秒级只读验收**：按**今日 / 历史累计 / 分引擎明细**永久记账（清空任务列表不丢账本），0.1 秒直出工作区 `git status`、已修改与**新建未跟踪文件**统一 `git diff` 供主脑逐行审查。
 
 ---
 
 ## 四、新手上手指南 A：装进 Antigravity 2.0（1 分钟）
 
-前置要求：**Node.js >= 20**（纯原生 ESM，**零 `node_modules`，无需 `npm install`**）。
+前置要求：本机安装有 **Node.js >= 20**（纯原生 ESM，**零 `node_modules`，无需 `npm install`**；若日常全局 `nvm` 切在 Node 10/14 跑老项目，安装与运行会自动无感切换到高版本 Node）。
 
 ### Windows（PowerShell）
 ```powershell
@@ -201,9 +204,9 @@ bash ./install.sh
   如果你已在 `dsh web` 或桌面端配过模型，点击监控面板右上角 **「↻ 同步」**（或跑安装脚本自动同步），即可安全复用路由与凭证库，**全程不读取/不导出任何明文 API Key**，覆写自定义配置前自动保留 `.bak` 备份。
 * **如何自检本机插件是否完整健康？**
   ```bash
-  node scripts/self-test.mjs
+  node scripts/node-bootstrap.cjs scripts/self-test.mjs
   ```
-  看到 `[PASS] agy-cli-bridge self-test suite passed (22/22 suites green, ...)!` 即表示双协议 MCP 解析、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、`NODE_USE_ENV_PROXY` 代理自愈、Claude BaseURL 自动修剪、断流自动续跑、开机自启防拦截、Git 验收与智能协同路由全部正常。
+  看到 `[PASS] agy-cli-bridge self-test suite passed (25/25 suites green, ...)!` 即表示双协议 MCP 解析、Node 10 运行时自动切换、Universal ACP、物理快照护栏、左侧栏 MCP App、前后端语法、安全鉴权、`.bak` 防丢账本、`NODE_USE_ENV_PROXY` 代理自愈、Claude BaseURL 自动修剪、断流自动续跑、开机自启防拦截、Git 验收（含新建未跟踪文件）与智能协同路由全部正常。
 
 ---
 

@@ -3,18 +3,19 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findBinaryOnPath, inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
+import { findNodeExecutable, inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
 import { createCliBridgeRunner, DEFAULT_WAIT_MS } from '../lib/runner.mjs';
-import { clearFinishedTasks, resolveDataDir, writeSettings } from '../lib/store.mjs';
+import { clearFinishedTasks, isProcessAlive, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const MONITOR_SCRIPT = join(PLUGIN_ROOT, 'sidecars', 'monitor', 'main.mjs');
+const WEB_LAUNCHER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs');
 
-function probeLocalPort(port, timeoutMs = 180) {
+function probeHostPort(host, port, timeoutMs) {
   return new Promise(resolveProbe => {
-    const sock = net.createConnection({ host: '127.0.0.1', port });
+    const sock = net.createConnection({ host, port });
     let done = false;
     const finish = ok => {
       if (done) return;
@@ -26,6 +27,31 @@ function probeLocalPort(port, timeoutMs = 180) {
     sock.once('connect', () => finish(true));
     sock.once('timeout', () => finish(false));
     sock.once('error', () => finish(false));
+  });
+}
+
+function probeLocalPort(port, timeoutMs = 180) {
+  if (!Number.isInteger(port) || port <= 0) {
+    return Promise.resolve(false);
+  }
+  return new Promise(resolveAll => {
+    let settled = false;
+    let remaining = 2;
+    for (const host of ['127.0.0.1', '::1']) {
+      probeHostPort(host, port, timeoutMs).then(ok => {
+        if (settled) return;
+        if (ok) {
+          settled = true;
+          resolveAll(true);
+          return;
+        }
+        remaining -= 1;
+        if (remaining === 0) {
+          settled = true;
+          resolveAll(false);
+        }
+      });
+    }
   });
 }
 
@@ -50,30 +76,116 @@ function openExternalBrowser(url) {
   }
 }
 
-async function ensureStandaloneDashboardUrl(dataDir, { autoSpawn = false, openBrowser = false } = {}) {
-  const port = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890) || 3890;
-  let alive = await probeLocalPort(port);
-  if (!alive && (autoSpawn || openBrowser)) {
+function quoteWinArg(arg) {
+  return `"${String(arg).replace(/"/g, '\\"')}"`;
+}
+
+function spawnViaWmiWindows(cmdLine, cwd, env) {
+  return new Promise(resolveWmi => {
+    let settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      resolveWmi(ok);
+    };
     try {
-      const nodeBin = findBinaryOnPath('node') || process.execPath;
-      const isNodeExe = /^node(?:\.exe)?$/i.test(nodeBin.split(/[\\/]/).pop() || '');
-      const child = spawn(nodeBin, [MONITOR_SCRIPT, '--port', String(port)], {
-        cwd: PLUGIN_ROOT,
-        detached: true,
-        stdio: 'ignore',
+      const child = spawn('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle', 'Hidden',
+        '-Command',
+        '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:AGY_BG_CMD; CurrentDirectory = $env:AGY_BG_CWD }; if ($r.ReturnValue -ne 0) { exit 1 }'
+      ], {
         windowsHide: true,
+        stdio: 'ignore',
         env: {
-          ...process.env,
-          ...(isNodeExe ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
-          AGY_CLI_BRIDGE_DATA_DIR: dataDir
+          ...env,
+          AGY_BG_CMD: cmdLine,
+          AGY_BG_CWD: cwd
         }
       });
-      child.unref?.();
-      for (let i = 0; i < 10; i++) {
-        await new Promise(r => setTimeout(r, 80));
-        if (await probeLocalPort(port)) {
-          alive = true;
-          break;
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        finish(false);
+      }, 6000);
+      timer.unref?.();
+      child.once('error', () => {
+        clearTimeout(timer);
+        finish(false);
+      });
+      child.once('exit', code => {
+        clearTimeout(timer);
+        finish(code === 0);
+      });
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function spawnDetachedDaemon(nodeBin, scriptArgs, { cwd = PLUGIN_ROOT, dataDir = resolveDataDir(), extraEnv = null } = {}) {
+  const isNodeExe = /^node(?:\.exe)?$/i.test(nodeBin.split(/[\\/]/).pop() || '');
+  const baseEnv = {
+    ...process.env,
+    ...(isNodeExe ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
+    ...(extraEnv || {}),
+    AGY_CLI_BRIDGE_DATA_DIR: dataDir
+  };
+
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const conhostExe = join(sysRoot, 'System32', 'conhost.exe');
+    const useConhost = isNodeExe && existsSync(conhostExe);
+    const cmdLine = useConhost
+      ? `${quoteWinArg(conhostExe)} --headless ${quoteWinArg(nodeBin)} ${scriptArgs.map(quoteWinArg).join(' ')}`
+      : `${quoteWinArg(nodeBin)} ${scriptArgs.map(quoteWinArg).join(' ')}`;
+
+    const wmiOk = await spawnViaWmiWindows(cmdLine, cwd, baseEnv);
+    if (wmiOk) return true;
+
+    const spawnBin = useConhost ? conhostExe : nodeBin;
+    const spawnArgs = useConhost ? ['--headless', nodeBin, ...scriptArgs] : scriptArgs;
+    const child = spawn(spawnBin, spawnArgs, {
+      cwd,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: baseEnv
+    });
+    child.unref?.();
+    return Boolean(child.pid);
+  }
+
+  const child = spawn(nodeBin, scriptArgs, {
+    cwd,
+    detached: true,
+    stdio: 'ignore',
+    env: baseEnv
+  });
+  child.unref?.();
+  return Boolean(child.pid);
+}
+
+export async function ensureStandaloneDashboardUrl(dataDir, { autoSpawn = false, startWebMcp = false, openBrowser = false } = {}) {
+  const port = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890) || 3890;
+  const proxyPort = Number(process.env.AGY_WEB_MCP_PORT || 3006) || 3006;
+  let alive = await probeLocalPort(port);
+  const proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
+  if ((autoSpawn || openBrowser) && (!alive || (startWebMcp && !proxyAlive))) {
+    try {
+      const nodeInfo = findNodeExecutable();
+      if (startWebMcp && !proxyAlive) {
+        await spawnDetachedDaemon(nodeInfo.command, [WEB_LAUNCHER_SCRIPT, '--use-saved'], { cwd: PLUGIN_ROOT, dataDir, extraEnv: nodeInfo.extraEnv });
+      } else {
+        await spawnDetachedDaemon(nodeInfo.command, [MONITOR_SCRIPT, '--port', String(port)], { cwd: PLUGIN_ROOT, dataDir, extraEnv: nodeInfo.extraEnv });
+      }
+      if (!alive) {
+        for (let i = 0; i < 25; i++) {
+          await new Promise(r => setTimeout(r, 100));
+          if (await probeLocalPort(port)) {
+            alive = true;
+            break;
+          }
         }
       }
     } catch {}
@@ -83,7 +195,7 @@ async function ensureStandaloneDashboardUrl(dataDir, { autoSpawn = false, openBr
   try {
     if (existsSync(tokenFile)) token = readFileSync(tokenFile, 'utf8').trim();
   } catch {}
-  if (!token) return { alive, url: '' };
+  if (!alive || !token) return { alive, url: '', opened: false };
   const url = `http://127.0.0.1:${port}/?token=${token}`;
   const opened = openBrowser ? openExternalBrowser(url) : false;
   return { alive, url, opened };
@@ -155,7 +267,7 @@ export const MCP_APP_TOOLS = [
 export const TOOLS = [
   {
     name: 'cli_list_engines',
-    description: 'Detect locally installed native coding-agent CLIs (dsh / pi / codex / claude / opencode / gemini), report versions, active model routes, DSH headless config readiness, cumulative today/allTime token & cost stats, and active/recent CLI worker tasks. Active tasks carry stillRunning: true and can be awaited with cli_worker_run({ taskId, waitOnly: true }).',
+    description: 'Detect locally installed native coding-agent CLIs (dsh / pi / codex / claude / opencode / gemini / acp), report versions, active model routes, DSH headless config readiness, cumulative today/allTime token & cost stats, and active/recent CLI worker tasks. Active tasks carry stillRunning: true and can be awaited with cli_worker_run({ taskId, waitOnly: true }).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -169,23 +281,28 @@ export const TOOLS = [
   },
   {
     name: 'cli_worker_run',
-    description: 'Delegate a local coding, debugging, refactoring, or testing task to a native coding-agent CLI (defaults to DeepSeek Harness `dsh` in full-power headless JSON mode; also supports `pi`, `codex`, `claude`, `opencode`, and `gemini`). Supports background decoupled execution (waitMs/async/waitOnly), native session resume via sessionId, and live progress telemetry in the 驭码 (CodePilot) side pane.',
+    description: 'Delegate a local coding, debugging, refactoring, review, or testing task to a native coding-agent CLI (defaults to DeepSeek Harness `dsh`; also supports `pi`, `codex`, `claude`, `opencode`, `gemini`, and universal `acp` for Kimi/Qwen/CodeBuddy/MiniMax/custom ACP agents). Supports background decoupled execution (waitMs/async/waitOnly), native session resume via sessionId, read-only cross-model review (`preset: "review"`), and live progress telemetry in the 驭码 (CodePilot) side pane.',
     inputSchema: {
       type: 'object',
       properties: {
         engine: {
           type: 'string',
           enum: [...SUPPORTED_ENGINES],
-          description: 'Target local CLI engine: dsh (DeepSeek Harness, default), pi (Pi Coding Agent), codex, claude, opencode, or gemini. Omit to use tier or configured defaultEngine.'
+          description: 'Target local CLI engine: dsh (DeepSeek Harness, default), pi, codex, claude, opencode, gemini, or acp (Universal ACP). Omit to use tier or configured defaultEngine.'
         },
         tier: {
           type: 'string',
           enum: ['fast', 'heavy'],
           description: 'Optional smart-routing slot when engine is omitted: "fast" (simple/boilerplate/CRUD/unit-tests/lint-fixes -> fastEngine) or "heavy" (multi-file feature/refactor/test-fix loop -> heavyEngine).'
         },
+        preset: {
+          type: 'string',
+          enum: ['', 'default', 'review'],
+          description: 'Optional task preset: "review" forces read-only permission, attaches current workspace diff (including untracked files), and applies structured high/medium/low code-review rubric.'
+        },
         prompt: {
           type: 'string',
-          description: 'Clear engineering task instructions for the CLI worker. Required unless waitOnly is true.'
+          description: 'Clear engineering task instructions for the CLI worker. Required unless waitOnly is true or preset is "review".'
         },
         cwd: {
           type: 'string',
@@ -387,6 +504,7 @@ function compactTaskForMcp(task, { isList = false } = {}) {
       durationMs: task.durationMs || 0,
       usage: task.usage,
       touchedFiles: task.touchedFiles || [],
+      ...(Array.isArray(task.guardrailWarnings) && task.guardrailWarnings.length ? { guardrailWarnings: task.guardrailWarnings } : {}),
       ...(task.error ? { error: task.error } : {}),
       ...(finalText ? { finalPreview: finalText } : {})
     };
@@ -506,6 +624,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
       const isDefaultDataDir = dataDir === resolveDataDir('');
       const standalone = await ensureStandaloneDashboardUrl(dataDir, {
         autoSpawn: isDefaultDataDir,
+        startWebMcp: isDefaultDataDir,
         openBrowser: Boolean(args?.openBrowser)
       });
       const linkNote = standalone.url
@@ -827,4 +946,24 @@ if (isMainModule()) {
   process.stdin.on('end', () => { void gracefulExit(); });
   process.once('SIGINT', immediateClose);
   process.once('SIGTERM', immediateClose);
+
+  const bootstrapParentPid = Number(process.env.AGY_BOOTSTRAP_PARENT_PID || 0);
+  if (bootstrapParentPid > 0 && bootstrapParentPid !== process.pid) {
+    setInterval(() => {
+      if (!isProcessAlive(bootstrapParentPid)) {
+        immediateClose();
+      }
+    }, 2500).unref?.();
+  }
+
+  if (process.env.AGY_WEB_MCP_MODE !== '1' && process.env.AGY_NO_AUTO_DAEMON !== '1') {
+    const autoDaemonTimer = setTimeout(() => {
+      void ensureStandaloneDashboardUrl(resolveDataDir(), {
+        autoSpawn: true,
+        startWebMcp: true,
+        openBrowser: false
+      }).catch(() => {});
+    }, 250);
+    autoDaemonTimer.unref?.();
+  }
 }

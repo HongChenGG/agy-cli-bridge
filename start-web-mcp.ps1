@@ -6,9 +6,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$bootstrap = Join-Path $scriptDir "scripts\node-bootstrap.cjs"
 $launcher = Join-Path $scriptDir "scripts\web-mcp-launcher.mjs"
 
-$argsList = @($launcher)
+$argsList = @($bootstrap, $launcher)
 if ($Open) { $argsList += "--open" }
 if ($Workspace.Count -gt 0) {
   foreach ($w in $Workspace) {

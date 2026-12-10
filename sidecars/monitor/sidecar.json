@@ -1,9 +1,9 @@
 {
   "command": "node",
-  "args": ["main.mjs"],
+  "args": ["../../scripts/node-bootstrap.cjs", "main.mjs"],
   "restart_policy": "always",
   "display_name": "驭码",
-  "description": "本机编程 CLI（DSH / Pi / Codex / Claude / OpenCode / Gemini CLI）实时任务监控、今日/累计 Token 与缓存统计看板、思考链时间轴、一键续聊与一键中止面板。",
+  "description": "本机编程 CLI（DSH / Pi / Codex / Claude / OpenCode / Gemini CLI / Universal ACP）实时任务监控、今日/累计 Token 与缓存统计看板、思考链时间轴、一键续聊与一键中止面板。",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": true

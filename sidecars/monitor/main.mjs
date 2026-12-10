@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findBinaryOnPath, killProcessTree, syncDshHeadlessConfig } from '../../lib/adapters.mjs';
+import { findNodeExecutable, killProcessTree, syncDshHeadlessConfig } from '../../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../../lib/runner.mjs';
 import { clearFinishedTasks, isProcessAlive, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
 
@@ -97,14 +97,19 @@ function setAutoStartEnabled(enabled) {
     }
   }
 
-  const nodeBin = findBinaryOnPath('node') || process.execPath;
+  const nodeInfo = findNodeExecutable();
+  const nodeBin = nodeInfo.command;
   const launcherScript = resolvePreferredLauncherScript();
+  const bootstrapScript = join(dirname(launcherScript), 'node-bootstrap.cjs');
   const sysRoot = process.env.SystemRoot || 'C:\\Windows';
   const conhostExe = join(sysRoot, 'System32', 'conhost.exe');
   // Use Microsoft built-in `conhost.exe --headless` so node.exe starts with zero console window and zero .vbs antivirus false positives
+  const scriptArgs = existsSync(bootstrapScript)
+    ? `"${bootstrapScript}" "${launcherScript}" --use-saved`
+    : `"${launcherScript}" --use-saved`;
   const runCmd = existsSync(conhostExe)
-    ? `"${conhostExe}" --headless "${nodeBin}" "${launcherScript}" --use-saved`
-    : `"${nodeBin}" "${launcherScript}" --use-saved`;
+    ? `"${conhostExe}" --headless "${nodeBin}" ${scriptArgs}`
+    : `"${nodeBin}" ${scriptArgs}`;
 
   // 1. Primary: HKCU\Software\Microsoft\Windows\CurrentVersion\Run (Huorong/Defender friendly, visible in Task Manager -> Startup)
   const regRes = spawnSync('reg.exe', [
@@ -251,7 +256,8 @@ function parseWorkspaceList(raw, fallbackList = []) {
 async function startWebBridge(targetWorkspaces, dataDir) {
   const dirs = Array.isArray(targetWorkspaces) ? targetWorkspaces : [targetWorkspaces];
   stopWebBridge(dataDir);
-  const nodeBin = findBinaryOnPath('node') || process.execPath;
+  const nodeInfo = findNodeExecutable();
+  const nodeBin = nodeInfo.command;
   const isNodeExe = /^node(?:\.exe)?$/i.test(nodeBin.split(/[\\/]/).pop() || '');
   const launcherArgs = [WEB_LAUNCHER_SCRIPT, '--no-monitor'];
   for (const d of dirs) launcherArgs.push('--workspace', d);
@@ -267,6 +273,7 @@ async function startWebBridge(targetWorkspaces, dataDir) {
     windowsHide: true,
     env: {
       ...process.env,
+      ...(nodeInfo.extraEnv || {}),
       ...((useConhost || isNodeExe) ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
       AGY_CLI_BRIDGE_DATA_DIR: dataDir
     }
@@ -358,6 +365,7 @@ export function renderHtml({ mcpApp = false } = {}) {
     --claude: #fb923c;
     --opencode: #a78bfa;
     --gemini: #60a5fa;
+    --acp: #2dd4bf;
     --ok: #34d399;
     --err: #fb7185;
     --warn: #fbbf24;
@@ -1585,7 +1593,7 @@ export function renderHtml({ mcpApp = false } = {}) {
   let activeComboId = '';
   let togglingBridge = false;
 
-  const ENGINE_COLORS = { dsh: '#38e8ff', pi: '#f472b6', codex: '#34d399', claude: '#fb923c', opencode: '#a78bfa', gemini: '#60a5fa' };
+  const ENGINE_COLORS = { dsh: '#38e8ff', pi: '#f472b6', codex: '#34d399', claude: '#fb923c', opencode: '#a78bfa', gemini: '#60a5fa', acp: '#2dd4bf' };
   const WEB_AI_PROMPT = [
     '你是总架构师与代码验收官。接到编码任务时请严格按以下分工协作：',
     '1. 先用 filesystem 只读查看关键目录和核心代码，制定清晰的修改方案；',
@@ -2040,6 +2048,7 @@ export function renderHtml({ mcpApp = false } = {}) {
         expandedId === t.id ? (t.timeline?.[t.timeline.length - 1]?.text || '') : '',
         expandedId === t.id ? (t.finalText?.length || 0) : 0,
         Boolean(t.escalated),
+        Array.isArray(t.guardrailWarnings) ? t.guardrailWarnings.length : 0,
         t.error || ''
       ])
     });
@@ -2107,6 +2116,7 @@ export function renderHtml({ mcpApp = false } = {}) {
           + filesHtml
           + '<div class="timeline">' + tlHtml + '</div>'
           + (t.error ? '<div class="err-box">' + esc(t.error) + '</div>' : '')
+          + (Array.isArray(t.guardrailWarnings) && t.guardrailWarnings.length ? '<div class="err-box" style="background:rgba(251,191,36,0.12);border-color:rgba(251,191,36,0.35);color:#fde68a;">⚠️ 安全护栏提醒：' + esc(t.guardrailWarnings.join('；')) + '</div>' : '')
           + (t.finalText ? '<div class="final-head"><span>最终输出</span><button class="mini-btn" data-copy-final="' + esc(t.id) + '">复制结果</button></div><div class="final-box">' + esc(t.finalText) + '</div>' : '')
           + '</div>';
       }
@@ -2118,6 +2128,7 @@ export function renderHtml({ mcpApp = false } = {}) {
         + '<div class="task-title-line"><span class="task-role" title="' + esc(t.promptPreview || t.role) + '">' + esc(t.role) + '</span>'
         + '<span class="eng-pill" style="color:' + col + '">' + esc((t.engine || '').toUpperCase()) + '</span>'
         + (t.escalated ? '<span class="esc-pill" title="本地模型遇到硬骨头，已请求交回主脑亲自处理">🙋 交回主脑</span>' : '')
+        + (Array.isArray(t.guardrailWarnings) && t.guardrailWarnings.length ? '<span class="esc-pill" title="' + esc(t.guardrailWarnings.join('；')) + '">⚠️ 护栏提醒</span>' : '')
         + '</div>'
         + '<div class="task-sub"><span>' + esc(phaseLabel(t)) + '</span><span>·</span><span>' + fmtDuration(t.durationMs) + '</span></div>'
         + '</div>'
@@ -3215,6 +3226,12 @@ if (isMainModule()) {
     }
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    const bootstrapParentPid = Number(process.env.AGY_BOOTSTRAP_PARENT_PID || 0);
+    if (bootstrapParentPid > 0 && bootstrapParentPid !== process.pid) {
+      setInterval(() => {
+        if (!isProcessAlive(bootstrapParentPid)) void stop();
+      }, 2500).unref?.();
+    }
   } else {
     // Keep alive quietly if launched without a web port
     const keep = setInterval(() => {}, 60_000);

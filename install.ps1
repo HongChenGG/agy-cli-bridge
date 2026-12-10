@@ -5,40 +5,58 @@ $targetDir = Join-Path $env:USERPROFILE ".gemini\config\plugins\agy-cli-bridge"
 
 Write-Host "=== 安装 Antigravity 插件：驭码 CodePilot (agy-cli-bridge) ===" -ForegroundColor Cyan
 
-# 1. 检查 Node.js
+# 1. 检查 Node.js 并定位 Node >= 20 运行时（兼容 nvm use 10/14 等老项目环境）
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   Write-Host "[错误] 未检测到 Node.js，请先安装 Node.js >= 20（建议 >= 22）。" -ForegroundColor Red
   exit 1
 }
 $nodeVer = (node -v).Trim()
-Write-Host "[OK] 检测到 Node.js: $nodeVer" -ForegroundColor Green
+$bootstrapSrc = Join-Path $srcDir "scripts\node-bootstrap.cjs"
+$modernNode = (& node $bootstrapSrc --find-node 2>$null | Select-Object -First 1)
+if (-not $modernNode) {
+  Write-Host "[错误] 当前 Node.js 为 $nodeVer，且未找到 >= 20 的可用运行时（NVM / fnm / Volta / DSH）。" -ForegroundColor Red
+  exit 1
+}
+$modernNode = $modernNode.Trim()
+if ($nodeVer -match '^v?(\d+)\.' -and [int]$Matches[1] -lt 20) {
+  Write-Host "[OK] 全局 Node 为 $nodeVer（老项目环境），已自动关联高版本运行时: $modernNode" -ForegroundColor Green
+} else {
+  Write-Host "[OK] 检测到 Node.js: $nodeVer" -ForegroundColor Green
+}
 
-# 2. 复制插件目录到 ~/.gemini/config/plugins/agy-cli-bridge（支持热覆盖升级，不因 sidecar 运行目录占用而失败）
-New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-$items = @("plugin.json", "mcp_config.json", "README.md", "LICENSE", "start-web-mcp.cmd", "start-web-mcp.ps1", "start-web-mcp.sh", "assets", "lib", "scripts", "sidecars", "skills", "rules")
-foreach ($item in $items) {
-  $srcPath = Join-Path $srcDir $item
-  $dstPath = Join-Path $targetDir $item
-  if (Test-Path $srcPath) {
-    if (Test-Path $srcPath -PathType Container) {
-      New-Item -ItemType Directory -Force -Path $dstPath | Out-Null
-      Copy-Item -Path (Join-Path $srcPath "*") -Destination $dstPath -Recurse -Force
-    } else {
-      Copy-Item -Force $srcPath $dstPath
+# 2. 复制插件目录到 ~/.gemini/config/plugins/agy-cli-bridge（支持同目录就地重装与热覆盖升级）
+$normSrc = [System.IO.Path]::GetFullPath($srcDir).TrimEnd('\', '/')
+$normDst = [System.IO.Path]::GetFullPath($targetDir).TrimEnd('\', '/')
+if ($normSrc -ieq $normDst) {
+  Write-Host "[OK] 源码已在目标插件目录内，跳过文件复制: $targetDir" -ForegroundColor Green
+} else {
+  New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+  $items = @("plugin.json", "mcp_config.json", "README.md", "README_EN.md", "LICENSE", "start-web-mcp.cmd", "start-web-mcp.ps1", "start-web-mcp.sh", "assets", "lib", "scripts", "sidecars", "skills", "rules")
+  foreach ($item in $items) {
+    $srcPath = Join-Path $srcDir $item
+    $dstPath = Join-Path $targetDir $item
+    if (Test-Path $srcPath) {
+      if (Test-Path $srcPath -PathType Container) {
+        New-Item -ItemType Directory -Force -Path $dstPath | Out-Null
+        Copy-Item -Path (Join-Path $srcPath "*") -Destination $dstPath -Recurse -Force
+      } else {
+        Copy-Item -Force $srcPath $dstPath
+      }
     }
   }
+  Write-Host "[OK] 插件已安装至: $targetDir" -ForegroundColor Green
 }
-Write-Host "[OK] 插件已安装至: $targetDir" -ForegroundColor Green
+
+$bootstrapDst = Join-Path $targetDir "scripts\node-bootstrap.cjs"
+$cliDst = Join-Path $targetDir "scripts\cli-bridge-cli.mjs"
 
 # 3. 自动补齐全局快捷入口（dsh 桌面版桥接 & agy-web-mcp）并探测可用 CLI
 $npmGlobalBin = Join-Path $env:APPDATA "npm"
 if (Test-Path $npmGlobalBin) {
   $webCmdPath = Join-Path $npmGlobalBin "agy-web-mcp.cmd"
-  "@ECHO off`r`nnode `"$targetDir\scripts\web-mcp-launcher.mjs`" --open %*`r`n" | Set-Content -Path $webCmdPath -Encoding ASCII
+  "@ECHO off`r`nnode `"$bootstrapDst`" `"$targetDir\scripts\web-mcp-launcher.mjs`" --open %*`r`n" | Set-Content -Path $webCmdPath -Encoding ASCII
   if (-not (Get-Command dsh -ErrorAction SilentlyContinue)) {
-    $env:AGY_TARGET_DIR = $targetDir
-    $dshJson = node --input-type=module -e "import { join } from 'node:path'; import { pathToFileURL } from 'node:url'; const mod = await import(pathToFileURL(join(process.env.AGY_TARGET_DIR, 'lib', 'adapters.mjs')).href); console.log(JSON.stringify(mod.findDshDesktopInstallation()));"
-    Remove-Item Env:AGY_TARGET_DIR -ErrorAction SilentlyContinue
+    $dshJson = & node $bootstrapDst $cliDst dsh-desktop
     if ($dshJson -and $dshJson.Trim() -ne "null") {
       $dshObj = $dshJson | ConvertFrom-Json
       if ($dshObj.nodeExe -and $dshObj.binJs) {
@@ -51,7 +69,7 @@ if (Test-Path $npmGlobalBin) {
 }
 
 Write-Host "`n--- 探测本机可用编程 CLI 引擎 ---" -ForegroundColor Cyan
-foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode", "gemini")) {
+foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode", "gemini", "kimi", "qwen", "codebuddy", "mcode", "hermes", "grok")) {
   $cmd = Get-Command $cli -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($cmd) {
     Write-Host ("  [已安装] {0,-10} -> {1}" -f $cli, $cmd.Source) -ForegroundColor Green
@@ -61,12 +79,11 @@ foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode", "gemini")) {
 }
 
 # 4. 如果本机已有 dsh desktop/web 配置，自动为 headless 同步路由（不碰密钥明文）
-$env:AGY_TARGET_DIR = $targetDir
-$syncOut = node --input-type=module -e "import { join } from 'node:path'; import { pathToFileURL } from 'node:url'; const mod = await import(pathToFileURL(join(process.env.AGY_TARGET_DIR, 'lib', 'adapters.mjs')).href); const info = mod.inspectDshConfig(); if (!info.headlessConfigured && info.syncSource) { console.log(JSON.stringify(mod.syncDshHeadlessConfig())); } else { console.log(JSON.stringify({ skipped: true, configured: info.headlessConfigured, model: info.activeModel })); }"
-Remove-Item Env:AGY_TARGET_DIR -ErrorAction SilentlyContinue
+$syncOut = & node $bootstrapDst $cliDst install-sync
 Write-Host "`n[DSH 配置检查] $syncOut" -ForegroundColor Yellow
 
 Write-Host "`n安装完成！" -ForegroundColor Green
 Write-Host "1. 重启 Antigravity（或在设置 -> 插件 中确认启用 '驭码 CodePilot'）。"
-Write-Host "2. 在右侧栏点击 '+' 打开 '驭码' 面板即可实时监控所有本地 CLI 任务与 Token 消耗。"
-Write-Host "3. 如需在浏览器独立打开面板预览，可运行：node `"$targetDir\sidecars\monitor\main.mjs`" --port 3890"
+Write-Host "2. 平时项目可继续保留 nvm Node 10/14，插件会自动通过 node-bootstrap.cjs 热切至 $modernNode。"
+Write-Host "3. 在右侧栏点击 '+' 打开 '驭码' 面板即可实时监控所有本地 CLI 任务与 Token 消耗。"
+Write-Host "4. 如需在浏览器独立打开面板预览，可运行：node `"$bootstrapDst`" `"$targetDir\sidecars\monitor\main.mjs`" --port 3890"

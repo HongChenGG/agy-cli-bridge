@@ -6,10 +6,10 @@
     <a href="./README.md">简体中文</a> · <a href="./README_EN.md"><strong>English</strong></a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.4.3-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.5.0-38e8ff?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
-    <img src="https://img.shields.io/badge/node-%3E%3D20-60a5fa?style=flat-square" alt="Node >= 20" />
-    <img src="https://img.shields.io/badge/self--test-22%2F22%20passing-22c55e?style=flat-square" alt="Self Test" />
+    <img src="https://img.shields.io/badge/node-%3E%3D20%20(Node10%20auto--switch)-60a5fa?style=flat-square" alt="Node >= 20" />
+    <img src="https://img.shields.io/badge/self--test-25%2F25%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
     <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
@@ -59,6 +59,7 @@ flowchart LR
 | **Claude Code (`claude`)** | `claude -p --output-format stream-json` | Rich `stream-json` telemetry, `--resume` continuity, and automatic third-party gateway (`CC Switch` / `NewAPI`) sanitization |
 | **OpenCode (`opencode`)** | `opencode run --format json` | Multi-provider open-source coding CLI (auto-converts long/multiline prompts into `--file` attachments) |
 | **Gemini CLI (`gemini`)** | `gemini --output-format stream-json` | Official Google CLI engine with `--approval-mode yolo` and session resumption |
+| **Universal ACP (`acp`)** | `ACP JSON-RPC 2.0 (stdio)` | Zero-adapter support for ACP CLIs (`kimi`, `qwen`, `codebuddy`, `mcode`, `hermes`, `grok`, or `cmd::<cmd>`) with protocol-level read-only permission guards |
 
 > Only **one** installed CLI is required to get started. CodePilot auto-detects installed binaries in `<15ms` (zero child-process polling) and lights them up in the dashboard.
 
@@ -92,13 +93,15 @@ When routing a cost-effective coding model like `deepseek-v4.1-flash` across dif
 * **🔧 Third-Party Gateway (`CC Switch` / `NewAPI` / `LiteLLM`) Auto-Fixes**:
   * Transparently strips accidental trailing `/v1` from `~/.claude/settings.json`'s `ANTHROPIC_BASE_URL` via a temporary `--settings` patch (preventing `/v1/v1/messages` HTTP 404s without touching auth tokens);
   * Filters out Claude Code's synthetic $5/M fallback cost on `costBasis: "unknown"` third-party models so cost telemetry reflects true model pricing.
-* **📊 Persistent Token & Cache-Savings Ledger + ⚡ `0.1s` `cli_workspace_diff`**: Tracks daily, all-time, and per-engine tokens/cache savings across task history clears, and gives any IDE or Web AI instant read-only `git status` + unified `git diff` review.
+* **🛡️ Workspace Snapshot Guardrails + Anti-Recursion + `review` Preset**: Captures Git HEAD & file snapshots before/after runs to flag unauthorized commits or read-only mutations, strips host session variables & blocks nested dispatch, and provides `preset: "review"` for read-only cross-model diff reviews.
+* **♻️ Seamless Legacy Node 10 Coexistence (`node-bootstrap.cjs`)**: Even when your global `nvm` stays pinned on Node 10/14 for legacy projects, all MCP, Sidecar, Web Bridge, and installer scripts transparently discover and switch to your installed Node >= 20 runtime (NVM / fnm / Volta / DSH runtime).
+* **📊 Persistent Token & Cache-Savings Ledger + ⚡ `0.1s` `cli_workspace_diff`**: Tracks daily, all-time, and per-engine tokens/cache savings across task history clears, and gives any IDE or Web AI instant read-only `git status` + unified `git diff` review (including **untracked new file contents** and UTF-8 paths).
 
 ---
 
 ## 4. Quick Start A: Antigravity 2.0 (1 Minute)
 
-Prerequisite: **Node.js >= 20** (pure native ESM, **no `npm install` needed**).
+Prerequisite: **Node.js >= 20** installed on the machine (pure native ESM, **no `npm install` needed**; global `nvm use 10` for legacy projects works out of the box).
 
 ### Windows (PowerShell)
 ```powershell
@@ -170,10 +173,10 @@ Add `cli-bridge` to any standard `stdio` MCP client configuration:
 Run the built-in zero-dependency regression suite anytime:
 
 ```bash
-node scripts/self-test.mjs
+node scripts/node-bootstrap.cjs scripts/self-test.mjs
 ```
 
-Seeing `[PASS] agy-cli-bridge self-test suite passed (22/22 suites green, ...)!` confirms stdio/Content-Length MCP framing, Left-Sidebar MCP App CSP bundle, dashboard JS syntax, auth/Origin/Host security guards, atomic ledger backups, `NODE_USE_ENV_PROXY` proxy healing, Claude BaseURL sanitization, stream auto-continuation, Windows headless auto-start, `git diff` inspection, and Orchestrator routing are all healthy.
+Seeing `[PASS] agy-cli-bridge self-test suite passed (25/25 suites green, ...)!` confirms stdio/Content-Length MCP framing, legacy Node 10 auto-bootstrapping, Universal ACP, workspace snapshot guardrails, Left-Sidebar MCP App CSP bundle, dashboard JS syntax, auth/Origin/Host security guards, atomic ledger backups, `NODE_USE_ENV_PROXY` proxy healing, Claude BaseURL sanitization, stream auto-continuation, Windows headless auto-start, `git diff` inspection (including untracked files), and Orchestrator routing are all healthy.
 
 ---
 

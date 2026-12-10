@@ -10,13 +10,65 @@
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSpawnSpec, killProcessTree } from '../lib/adapters.mjs';
-import { readSettings, resolveDataDir, writeSettings } from '../lib/store.mjs';
+import { isProcessAlive, readSettings, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
+
+process.stdout?.on?.('error', () => {});
+process.stderr?.on?.('error', () => {});
+
+function safeWrite(stream, text) {
+  try {
+    stream?.write?.(text);
+  } catch {}
+}
+
+function probeHostPort(host, port, timeoutMs) {
+  return new Promise(resolveProbe => {
+    const sock = net.createConnection({ host, port });
+    let done = false;
+    const finish = ok => {
+      if (done) return;
+      done = true;
+      try { sock.destroy(); } catch {}
+      resolveProbe(ok);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+  });
+}
+
+function probeLocalPort(port, timeoutMs = 200) {
+  if (!Number.isInteger(port) || port <= 0) {
+    return Promise.resolve(false);
+  }
+  return new Promise(resolveAll => {
+    let settled = false;
+    let remaining = 2;
+    for (const host of ['127.0.0.1', '::1']) {
+      probeHostPort(host, port, timeoutMs).then(ok => {
+        if (settled) return;
+        if (ok) {
+          settled = true;
+          resolveAll(true);
+          return;
+        }
+        remaining -= 1;
+        if (remaining === 0) {
+          settled = true;
+          resolveAll(false);
+        }
+      });
+    }
+  });
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -154,31 +206,63 @@ async function main() {
 
   writeFileSync(runtimeConfigPath, JSON.stringify(mcpConfig, null, 2), 'utf8');
 
-  process.stdout.write('\n============================================================\n');
-  process.stdout.write('  驭码 CodePilot · 网页版大模型 MCP 启动器\n');
-  process.stdout.write('============================================================\n');
-  process.stdout.write(`[工作区目录] ${opts.workspaces.join(' | ')}\n`);
-  process.stdout.write(`[运行时配置] ${runtimeConfigPath}\n`);
+  safeWrite(process.stdout, '\n============================================================\n');
+  safeWrite(process.stdout, '  驭码 CodePilot · 网页版大模型 MCP 启动器\n');
+  safeWrite(process.stdout, '============================================================\n');
+  safeWrite(process.stdout, `[工作区目录] ${opts.workspaces.join(' | ')}\n`);
+  safeWrite(process.stdout, `[运行时配置] ${runtimeConfigPath}\n`);
 
   if (opts.dryRun) {
-    process.stdout.write('[DRY-RUN] 配置生成校验成功，退出。\n');
+    safeWrite(process.stdout, '[DRY-RUN] 配置生成校验成功，退出。\n');
+    return;
+  }
+
+  const bridgeStateFile = join(dataDir, 'web-bridge.json');
+  const monitorAlive = opts.monitorPort > 0 ? await probeLocalPort(opts.monitorPort) : true;
+  const proxyAlive = await probeLocalPort(opts.proxyPort);
+
+  let otherLauncherAlive = false;
+  if (existsSync(bridgeStateFile)) {
+    try {
+      const prev = JSON.parse(readFileSync(bridgeStateFile, 'utf8'));
+      const prevLauncherPid = Number(prev?.launcherPid) || 0;
+      if (prevLauncherPid > 0 && prevLauncherPid !== process.pid && isProcessAlive(prevLauncherPid)) {
+        otherLauncherAlive = true;
+      }
+    } catch {}
+  }
+
+  if ((proxyAlive && monitorAlive) || (otherLauncherAlive && monitorAlive)) {
     return;
   }
 
   let monitor = null;
-  if (opts.monitorPort > 0) {
+  if (opts.monitorPort > 0 && !monitorAlive) {
     try {
       monitor = await startMonitorServer({ port: opts.monitorPort, dataDir });
       const monitorUrl = `http://127.0.0.1:${monitor.port}/?token=${monitor.token}`;
-      process.stdout.write(`[监控面板]   ${monitorUrl}\n`);
+      safeWrite(process.stdout, `[监控面板]   ${monitorUrl}\n`);
       if (opts.openBrowser) openUrlInBrowser(monitorUrl);
     } catch (err) {
-      process.stderr.write(`[提示] 监控面板端口 ${opts.monitorPort} 启动跳过 (${err.message})\n`);
+      safeWrite(process.stderr, `[提示] 监控面板端口 ${opts.monitorPort} 启动跳过 (${err.message})\n`);
     }
   }
 
-  process.stdout.write(`[网页端连接] http://localhost:${opts.proxyPort}/sse  (在 Chrome 插件 MCP SuperAssistant 中连接)\n`);
-  process.stdout.write('------------------------------------------------------------\n');
+  if (proxyAlive || otherLauncherAlive) {
+    if (monitor) {
+      const closeMonitorOnly = async () => {
+        try { await monitor.close(); } catch {}
+        process.exit(0);
+      };
+      process.once('SIGINT', () => { void closeMonitorOnly(); });
+      process.once('SIGTERM', () => { void closeMonitorOnly(); });
+      return;
+    }
+    return;
+  }
+
+  safeWrite(process.stdout, `[网页端连接] http://localhost:${opts.proxyPort}/sse  (在 Chrome 插件 MCP SuperAssistant 中连接)\n`);
+  safeWrite(process.stdout, '------------------------------------------------------------\n');
 
   const proxyArgs = [
     ...npx.prefixArgs,
@@ -191,13 +275,23 @@ async function main() {
   const spec = npx.directNode
     ? { command: npx.command, args: proxyArgs, useShell: false, verbatimArgs: false }
     : buildSpawnSpec(npx.command, proxyArgs);
-  const bridgeStateFile = join(dataDir, 'web-bridge.json');
+
+  try {
+    writeFileSync(bridgeStateFile, JSON.stringify({
+      pid: 0,
+      launcherPid: process.pid,
+      port: opts.proxyPort,
+      workspaces: opts.workspaces,
+      startedAt: Date.now()
+    }, null, 2), 'utf8');
+  } catch {}
+
   const child = spawn(spec.command, spec.args, {
     cwd: opts.workspaces[0],
     shell: spec.useShell,
     windowsHide: true,
     windowsVerbatimArguments: Boolean(spec.verbatimArgs),
-    stdio: 'inherit'
+    stdio: Boolean(process.stdout && process.stdout.isTTY) ? 'inherit' : 'ignore'
   });
 
   if (child.pid) {
@@ -213,14 +307,17 @@ async function main() {
   }
 
   let exiting = false;
+  let childExited = false;
   const cleanup = async (code = 0) => {
     if (exiting) return;
     exiting = true;
     try { unlinkSync(bridgeStateFile); } catch {}
-    try {
-      if (child.pid) killProcessTree(child.pid);
-      else child.kill('SIGTERM');
-    } catch {}
+    if (!childExited) {
+      try {
+        if (child.pid) killProcessTree(child.pid);
+        else child.kill('SIGTERM');
+      } catch {}
+    }
     if (monitor) {
       try { await monitor.close(); } catch {}
     }
@@ -230,17 +327,30 @@ async function main() {
   process.once('SIGINT', () => { void cleanup(0); });
   process.once('SIGTERM', () => { void cleanup(0); });
 
+  const bootstrapParentPid = Number(process.env.AGY_BOOTSTRAP_PARENT_PID || 0);
+  if (bootstrapParentPid > 0 && bootstrapParentPid !== process.pid) {
+    setInterval(() => {
+      if (!isProcessAlive(bootstrapParentPid)) void cleanup(0);
+    }, 2500).unref?.();
+  }
+
   child.once('error', err => {
-    process.stderr.write(`[代理启动失败] 无法拉起 ${npx.command}: ${err?.message || err}\n`);
-    void cleanup(1);
+    childExited = true;
+    safeWrite(process.stderr, `[代理启动失败] 无法拉起 ${npx.command}: ${err?.message || err}\n`);
+    if (exiting) return;
+    try { unlinkSync(bridgeStateFile); } catch {}
+    if (!monitor) void cleanup(1);
   });
 
   child.once('exit', code => {
-    void cleanup(code ?? 0);
+    childExited = true;
+    if (exiting) return;
+    try { unlinkSync(bridgeStateFile); } catch {}
+    if (!monitor) void cleanup(code ?? 0);
   });
 }
 
 main().catch(err => {
-  process.stderr.write(`[启动失败] ${err?.message || err}\n`);
+  safeWrite(process.stderr, `[启动失败] ${err?.message || err}\n`);
   process.exit(1);
 });

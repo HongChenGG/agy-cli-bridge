@@ -2,7 +2,10 @@
   "mcpServers": {
     "bridge": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/scripts/cli-bridge-mcp.mjs"],
+      "args": [
+        "${PLUGIN_ROOT}/scripts/node-bootstrap.cjs",
+        "${PLUGIN_ROOT}/scripts/cli-bridge-mcp.mjs"
+      ],
       "env": {
         "AGY_CLI_BRIDGE_DATA_DIR": "${PLUGIN_DATA}"
       }
