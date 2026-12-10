@@ -23,6 +23,7 @@ import {
   diffWorkspaceSnapshots,
   ENGINE_CAPABILITIES,
   findBinaryOnPath,
+  findDshDesktopInstallation,
   findNodeExecutable,
   inspectDshConfig,
   inspectWorkspaceDiff,
@@ -1335,7 +1336,69 @@ setInterval(() => {}, 1000);
     assert.equal(cmdOut.stdout.trim(), 'UNICODE_PATH_OK:hello');
   }
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (31/31 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 32. DSH YAML inline comments + Electron ASAR desktop discovery & launch spec (PR #1)
+  const commentedHome = join(tempRoot, 'dsh-commented-home');
+  mkdirSync(join(commentedHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
+  mkdirSync(join(commentedHome, '.dsh', 'profiles', 'headless'), { recursive: true });
+  writeFileSync(join(commentedHome, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: llm-pi-ai # magpie',
+    '  config:',
+    '    providers:',
+    '      magpie:',
+    '        models:',
+    '          - id: group/cheap-first',
+    '            name: deepseekv41flash',
+    '- id: agent-default-model # magpie',
+    '  config:',
+    '    provider: magpie',
+    '    model: group/cheap-first',
+    '    reasoningEffort: high'
+  ].join('\n'), 'utf8');
+  const commentedInfo = inspectDshConfig(commentedHome);
+  assert.equal(commentedInfo.syncSource?.provider, 'magpie');
+  assert.equal(commentedInfo.syncSource?.model, 'group/cheap-first');
+  assert.equal(syncDshHeadlessConfig(commentedHome).ok, true);
+  assert.equal(inspectDshConfig(commentedHome).activeModel, 'group/cheap-first');
+
+  if (process.platform === 'win32') {
+    const fakeAsarDir = join(tempRoot, 'fake-dsh-desktop');
+    mkdirSync(join(fakeAsarDir, 'resources', 'runtime'), { recursive: true });
+    writeFileSync(join(fakeAsarDir, 'DeepSeek Harness.exe'), '', 'utf8');
+    writeFileSync(join(fakeAsarDir, 'resources', 'runtime', 'versions.json'), JSON.stringify({ desktopVersion: '0.2.2-rc.5' }), 'utf8');
+    const hdrJson = JSON.stringify({
+      files: {
+        dsh: { files: { node_modules: { files: { '@deepseek-ai': { files: { 'dsh-desktop-host': { files: { lib: { files: { 'cli.js': { size: 1, offset: '0' } } } } } } } } } } }
+      }
+    });
+    const jsonBuf = Buffer.from(hdrJson, 'utf8');
+    const hdrBuf = Buffer.alloc(16 + jsonBuf.length);
+    hdrBuf.writeUInt32LE(4, 0);
+    hdrBuf.writeUInt32LE(jsonBuf.length + 8, 4);
+    hdrBuf.writeUInt32LE(jsonBuf.length + 4, 8);
+    hdrBuf.writeUInt32LE(jsonBuf.length, 12);
+    jsonBuf.copy(hdrBuf, 16);
+    writeFileSync(join(fakeAsarDir, 'resources', 'app.asar'), hdrBuf);
+
+    const foundAsar = findDshDesktopInstallation(commentedHome, { extraDirs: [fakeAsarDir], includeDefaultDirs: false });
+    assert.equal(foundAsar?.isElectronHost, true);
+    assert.equal(foundAsar?.nodeExe, join(fakeAsarDir, 'DeepSeek Harness.exe'));
+    assert.equal(readVersionFromPackageJson(foundAsar?.binJs), '0.2.2-rc.5');
+
+    const electronLaunch = buildEngineLaunch({
+      engine: 'dsh',
+      binPath: foundAsar.binJs,
+      runtimePath: foundAsar.nodeExe,
+      prompt: 'test asar',
+      cwd: tempRoot,
+      tempDir: join(tempRoot, 'dsh-asar-tmp')
+    });
+    assert.equal(electronLaunch.command, foundAsar.nodeExe);
+    assert.equal(electronLaunch.args[0], '--expose-internals');
+    assert.equal(electronLaunch.args[1], foundAsar.binJs);
+    assert.equal(electronLaunch.extraEnv?.ELECTRON_RUN_AS_NODE, '1');
+  }
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (32/32 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

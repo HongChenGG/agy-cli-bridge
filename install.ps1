@@ -101,7 +101,11 @@ if (Test-Path $npmGlobalBin) {
       if ($dshObj.nodeExe -and $dshObj.binJs) {
         $cmdDshNode = Format-CmdPath ([string]$dshObj.nodeExe)
         $cmdDshBin = Format-CmdPath ([string]$dshObj.binJs)
-        $dshCmdContent = "@ECHO off`r`nchcp 65001 >nul`r`n`"$cmdDshNode`" `"$cmdDshBin`" %*`r`n"
+        if ($dshObj.isElectronHost) {
+          $dshCmdContent = "@ECHO off`r`nchcp 65001 >nul`r`nsetlocal DisableDelayedExpansion`r`nset `"ELECTRON_RUN_AS_NODE=1`"`r`n`"$cmdDshNode`" --expose-internals `"$cmdDshBin`" %*`r`nexit /b %errorlevel%`r`n"
+        } else {
+          $dshCmdContent = "@ECHO off`r`nchcp 65001 >nul`r`n`"$cmdDshNode`" `"$cmdDshBin`" %*`r`n"
+        }
         Write-CmdShimUtf8NoBom $dshCmdCandidate $dshCmdContent
         Write-Host "[OK] 已自动桥接 DeepSeek Harness 桌面版 CLI -> $dshCmdCandidate" -ForegroundColor Green
       }
