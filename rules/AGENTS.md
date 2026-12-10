@@ -8,6 +8,8 @@
 2. **工程落地全程固定交给唯一本地执行官（`dsh`）**：
    - 需求与接口蓝图由主模型定好后，常规多文件开发、CRUD/样板代码、组件重构、Lint 修错与「跑测试 → 修复」闭环，统一调用 `cli_worker_run({ engine: "dsh", cwd, role, prompt })` 一次性交代完整步骤；
    - **单编译器同会话铁律**：同一个需求严禁拆给两个不同的本地 CLI（避免上下文割裂、缓存归零与文件踩踏）；如需微调返工，传回原 `sessionId` 复用缓存续改。
-3. **干不了自动接管兜底（Escalation 闭环）**：
-   - 若返回 `stillRunning: true`，用 `cli_worker_run({ taskId, waitOnly: true })` 继续等待；完成后用 `cli_workspace_diff({ cwd })` 复核 `git diff`；
-   - **一旦返回 `escalated: true`（本地模型遇到硬骨头主动举手交回）、非超时报错失败，或验收发现本地模型改偏了核心逻辑，主模型必须立即停止外派，亲自接管把难题改完！**（若返回 `timedOut: true` 仅因任务量大触及单次时长上限，先看 `cli_workspace_diff`：仅剩少量收尾由主模型直接补完，剩余批量工程则传回原 `sessionId` 续跑。）如用户需打开驭码监控/配置面板，直接调用 `codepilot_dashboard`（传 `openBrowser: true` 可弹出浏览器全屏面板，切勿输出在 VS Code 中失效的 `sidecar://` 链接）。
+3. **严格验收分流与自动接管兜底（严禁停步反问用户）**：
+   - 若返回 `stillRunning: true`，用 `cli_worker_run({ taskId, waitOnly: true })` 继续等待；完成后必须调用 `cli_workspace_diff({ cwd })` 严格复审 `git diff`，并按以下标准**直接执行闭环，严禁停下来问用户“打回去还是我来改”**：
+     - **小问题主模型直接改**：局部边界遗漏、条件微调、Lint/类型小修（已在上下文内且 ≤ 25 行），由主模型直接用 `edit_file` 顺手补完并复跑校验，切勿为十几行小尾巴再拉起一次 CLI；
+     - **大问题直接打回原会话**：多处/跨文件漏改、成片单测不过、批量返工（> 25 行且整体方向未偏），直接携带明确复审意见传回原 `sessionId` 打回重改，完成后再次 `cli_workspace_diff` 验收；
+     - **硬骨头/改偏自动接管兜底**：一旦返回 `escalated: true`（本地模型主动举手交回）、非超时报错失败、验收发现改偏了核心逻辑，或打回 1 次仍未解决，**主模型必须立即停止外派，亲自接管把难题改完！**（若返回 `timedOut: true` 仅因任务量大触及单次时长上限，先看 `cli_workspace_diff`：仅剩少量收尾由主模型直接补完，剩余批量工程则传回原 `sessionId` 续跑。）如用户需打开驭码监控/配置面板，直接调用 `codepilot_dashboard`（传 `openBrowser: true` 可弹出浏览器全屏面板，切勿输出在 VS Code 中失效的 `sidecar://` 链接）。

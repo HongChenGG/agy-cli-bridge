@@ -558,7 +558,10 @@ try {
   const unifiedPol = buildRoutingPolicy({ routingMode: 'smart', defaultEngine: 'dsh', engineModels: { dsh: 'wb::cn:deepseek-v4.1' } });
   assert.equal(unifiedPol.unifiedExecutor, true, 'Default smart mode must unify onto single compiler + model for KV cache continuity');
   assert.ok(unifiedPol.summary.includes('主从协同') && unifiedPol.webPrompt.includes('严禁同一任务混用两个编译器'));
-  assert.ok(buildRoutingRulesMarkdown({ routingMode: 'smart', defaultEngine: 'dsh' }).includes('单编译器同会话铁律'));
+  assert.ok(unifiedPol.webPrompt.includes('严禁停下来反问用户'));
+  const smartRulesMd = buildRoutingRulesMarkdown({ routingMode: 'smart', defaultEngine: 'dsh' });
+  assert.ok(smartRulesMd.includes('单编译器同会话铁律'));
+  assert.ok(smartRulesMd.includes('小问题主模型直接改') && smartRulesMd.includes('大问题直接打回原会话'));
 
   const splitModelCfg = writeSettings({
     routingMode: 'smart',
@@ -848,6 +851,7 @@ rl.on('line', async line => {
   assert.equal(acpResumeRes.ok, true);
   assert.equal(acpResumeRes.finalText, 'ACP_OK:default-m:DONE:ANTI_BIKESHED');
   assert.equal(acpResumeRes.guardrailWarnings, undefined);
+  assert.ok(acpResumeRes.orchestratorHint?.includes('小问题主脑直接改') && acpResumeRes.orchestratorHint?.includes('acp-sess-1'), 'Completed write task must emit acceptance triage SOP in orchestratorHint');
 
   // 27. Timeout Race-Condition Regression (ACP + Native Child Process fast code-1 exit on kill) & Live AGENTS.md Sync
   const acpTimeoutRes = await acpRunner.runTask({
