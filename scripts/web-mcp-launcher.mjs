@@ -467,15 +467,27 @@ export async function main(argv = process.argv.slice(2)) {
     childExited = true;
     safeWrite(process.stderr, `[代理启动失败] 无法拉起 ${npx.command}: ${err?.message || err}\n`);
     if (exiting) return;
-    unlinkOwnedBridgeState(bridgeStateFile);
-    if (!monitor) void cleanup(1);
+    if (!monitor) {
+      unlinkOwnedBridgeState(bridgeStateFile);
+      void cleanup(1);
+    } else {
+      try {
+        writeFileSync(bridgeStateFile, JSON.stringify({ pid: 0, proxyPid: 0, launcherPid: process.pid, port: opts.proxyPort, workspaces: opts.workspaces, startedAt }, null, 2), 'utf8');
+      } catch {}
+    }
   });
 
   child.once('exit', code => {
     childExited = true;
     if (exiting) return;
-    unlinkOwnedBridgeState(bridgeStateFile);
-    if (!monitor) void cleanup(code ?? 0);
+    if (!monitor) {
+      unlinkOwnedBridgeState(bridgeStateFile);
+      void cleanup(code ?? 0);
+    } else {
+      try {
+        writeFileSync(bridgeStateFile, JSON.stringify({ pid: 0, proxyPid: 0, launcherPid: process.pid, port: opts.proxyPort, workspaces: opts.workspaces, startedAt }, null, 2), 'utf8');
+      } catch {}
+    }
   });
 }
 

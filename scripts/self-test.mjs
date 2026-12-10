@@ -53,6 +53,7 @@ import {
   upsertTask,
   writeSettings
 } from '../lib/store.mjs';
+import { isPermissionAllowedInWorkspaceWrite } from '../lib/acp-client.mjs';
 import { createCliBridgeRunner, detectEscalationSignal, isRecoverableStreamDrop, normalizeWorkerEnv } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
@@ -1269,7 +1270,19 @@ setInterval(() => {}, 1000);
   containRunner.shutdown();
 
   // 31. Git Subdirectory Snapshot (repo/sub), Corrupt Git Failure Honesty, Non-Git Symlink Bound, Launcher Validation & Chinese .cmd (#5, #13, #15, #16, #18, #19)
-  // #13: Modify an already-untracked file inside repo/sub when cwd = repo/sub
+  // #3: Permission monotonicity — pure read tools outside workspaceCwd remain allowed in workspace-write just as in read-only, while write tools outside workspaceCwd are blocked
+  assert.equal(
+    isPermissionAllowedInWorkspaceWrite({ kind: 'read', title: 'read external reference', locations: [{ path: '../external-doc.md' }] }, gitDir).allowed,
+    true,
+    'workspace-write must not be stricter than read-only on pure read operations'
+  );
+  assert.equal(
+    isPermissionAllowedInWorkspaceWrite({ kind: 'write', title: 'write external file', locations: [{ path: '../external-doc.md' }] }, gitDir).allowed,
+    false
+  );
+
+  // #13: Modify an already-untracked file inside repo/sub when cwd = repo/sub, and verify inspectWorkspaceDiff scopes strictly to repo/sub
+  writeFileSync(join(gitDir, 'root-only-untracked.txt'), 'outside sub\n', 'utf8');
   const gitSubDir = join(gitDir, 'sub');
   mkdirSync(gitSubDir, { recursive: true });
   const subUntracked = join(gitSubDir, 'a.txt');
@@ -1279,6 +1292,9 @@ setInterval(() => {}, 1000);
   const subSnapAfter = captureWorkspaceSnapshot(gitSubDir);
   const subDiff = diffWorkspaceSnapshots(subSnapBefore, subSnapAfter);
   assert.deepEqual(subDiff.changedFiles, ['a.txt'], 'captureWorkspaceSnapshot from Git subdirectory repo/sub must detect edits to untracked sub/a.txt');
+  const subInspect = inspectWorkspaceDiff({ cwd: gitSubDir });
+  assert.equal(subInspect.ok, true);
+  assert.deepEqual(subInspect.untrackedFiles, ['a.txt'], 'inspectWorkspaceDiff from repo/sub must not leak ../root-only-untracked.txt');
 
   // #15: Corrupt Git repo must NOT return clean: true or pretend it is a non-Git directory
   const corruptGitDir = join(tempRoot, 'corrupt-git');

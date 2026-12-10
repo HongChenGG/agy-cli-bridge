@@ -1510,7 +1510,8 @@ export function renderHtml({ mcpApp = false } = {}) {
     const fromUrl = (q.get('token') || '').trim();
     if (fromUrl) {
       try {
-        if (location.search && (location.search.includes('token=') || location.search.includes('ticket='))) {
+        const isTopWindow = window.top === window.self;
+        if (isTopWindow && location.search && (location.search.includes('token=') || location.search.includes('ticket='))) {
           const cleanUrl = new URL(location.href);
           cleanUrl.searchParams.delete('token');
           cleanUrl.searchParams.delete('ticket');
@@ -3133,7 +3134,7 @@ export function startMonitorServer({
   };
 
   const authorized = (req, url) => {
-    if (req.method === 'GET' && (url.pathname === '/preload.js' || url.pathname === '/')) {
+    if (req.method === 'GET' && (url.pathname === '/preload.js' || url.pathname === '/' || url.pathname === '/healthz')) {
       return true;
     }
     const rawHeader = req.headers['x-sidecar-token'];
@@ -3214,6 +3215,12 @@ export function startMonitorServer({
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, ticketAuth: true }));
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/preload.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
       res.end(preloadJs || '// standalone mode');
@@ -3274,11 +3281,27 @@ export function startMonitorServer({
     const listenPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0;
     server.listen(listenPort, '127.0.0.1', () => {
       const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : listenPort;
+      const monitorPidFile = join(dataDir, 'standalone-monitor.json');
+      if (standaloneMode && listenPort > 0) {
+        try {
+          mkdirSync(dataDir, { recursive: true });
+          writeFileSync(monitorPidFile, JSON.stringify({ pid: process.pid, port: boundPort, startedAt: Date.now() }, null, 2), 'utf8');
+        } catch {}
+      }
       resolveStart({
-        port: typeof addr === 'object' && addr ? addr.port : listenPort,
+        port: boundPort,
         token: effectiveToken,
         standaloneMode,
         close: () => new Promise(done => {
+          if (standaloneMode && listenPort > 0) {
+            try {
+              if (existsSync(monitorPidFile)) {
+                const cur = JSON.parse(readFileSync(monitorPidFile, 'utf8'));
+                if (Number(cur?.pid) === process.pid) unlinkSync(monitorPidFile);
+              }
+            } catch {}
+          }
           runner.shutdown();
           server.close(() => done());
         })

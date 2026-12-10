@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findNodeExecutable, inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
+import { findNodeExecutable, inspectWorkspaceDiff, killProcessTree, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../lib/runner.mjs';
 import { clearFinishedTasks, isProcessAlive, issueDashboardTicket, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
@@ -166,6 +167,29 @@ async function spawnDetachedDaemon(nodeBin, scriptArgs, { cwd = PLUGIN_ROOT, dat
   return Boolean(child.pid);
 }
 
+function probeMonitorTicketSupport(port, timeoutMs = 450) {
+  return new Promise(resolveOk => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/healthz', timeout: timeoutMs }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', d => { if (body.length < 2048) body += d; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          resolveOk(false);
+          return;
+        }
+        try {
+          resolveOk(Boolean(JSON.parse(body)?.ticketAuth));
+        } catch {
+          resolveOk(false);
+        }
+      });
+    });
+    req.on('timeout', () => { try { req.destroy(); } catch {} resolveOk(false); });
+    req.on('error', () => resolveOk(false));
+  });
+}
+
 export async function ensureStandaloneDashboardUrl(
   dataDir,
   { autoSpawn = false, startWebMcp = false, openBrowser = false, issueTicket = true } = {}
@@ -173,7 +197,42 @@ export async function ensureStandaloneDashboardUrl(
   const port = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890) || 3890;
   const proxyPort = Number(process.env.AGY_WEB_MCP_PORT || 3006) || 3006;
   let alive = await probeLocalPort(port);
-  const proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
+  let proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
+  if (alive && (autoSpawn || openBrowser) && !(await probeMonitorTicketSupport(port))) {
+    // Auto-recycle stale pre-v1.6.0 owned monitor daemon after plugin hot-upgrade so ?ticket= always works
+    try {
+      const candidatePids = new Set();
+      for (const stateName of ['web-bridge.json', 'standalone-monitor.json']) {
+        const sf = join(dataDir, stateName);
+        if (!existsSync(sf)) continue;
+        try {
+          const prev = JSON.parse(readFileSync(sf, 'utf8'));
+          for (const p of [Number(prev?.pid), Number(prev?.proxyPid), Number(prev?.launcherPid)]) {
+            if (p > 0 && p !== process.pid && isProcessAlive(p)) candidatePids.add(p);
+          }
+        } catch {}
+      }
+      if (candidatePids.size === 0 && process.platform === 'win32') {
+        const ps = spawnSync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-Command',
+          `$c = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue; if ($p -and $p.CommandLine -match 'agy-cli-bridge') { $p.ProcessId } }`
+        ], { encoding: 'utf8', timeout: 3500, windowsHide: true });
+        const foundPid = Number(String(ps.stdout || '').trim());
+        if (foundPid > 0 && foundPid !== process.pid) candidatePids.add(foundPid);
+      }
+      if (candidatePids.size > 0) {
+        for (const p of candidatePids) killProcessTree(p);
+        for (let i = 0; i < 18; i++) {
+          await new Promise(r => setTimeout(r, 100));
+          if (!(await probeLocalPort(port))) {
+            alive = false;
+            proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
+            break;
+          }
+        }
+      }
+    } catch {}
+  }
   if ((autoSpawn || openBrowser) && (!alive || (startWebMcp && !proxyAlive))) {
     try {
       const nodeInfo = findNodeExecutable();
