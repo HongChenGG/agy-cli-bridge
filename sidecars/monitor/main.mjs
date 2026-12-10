@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findNodeExecutable, killProcessTree, syncDshHeadlessConfig } from '../../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../../lib/runner.mjs';
-import { clearFinishedTasks, isProcessAlive, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
+import { clearFinishedTasks, consumeDashboardTicket, isProcessAlive, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
 
 process.stdout?.on?.('error', () => {});
 process.stderr?.on?.('error', () => {});
@@ -1423,7 +1423,7 @@ export function renderHtml({ mcpApp = false } = {}) {
   </section>
 
   <div class="banner" id="auth-banner" hidden style="background:rgba(251,113,133,0.12);border-color:rgba(251,113,133,0.38);color:#fecdd3;">
-    <span>独立安全模式：请使用终端输出的完整 <code>?token=...</code> 链接打开，或粘贴访问令牌：</span>
+    <span>独立安全模式：请调用 <code>codepilot_dashboard</code> 获取一次性登录链接打开，或粘贴终端访问令牌：</span>
     <div style="display:flex;gap:5px;align-items:center;">
       <input id="auth-token-input" placeholder="粘贴 token" style="width:130px;height:26px;padding:0 7px;border-radius:6px;border:1px solid var(--border-strong);background:rgba(8,10,16,0.9);color:var(--text);font-size:11px;" />
       <button class="icon-btn primary" id="auth-save-btn">解锁</button>
@@ -1500,6 +1500,7 @@ export function renderHtml({ mcpApp = false } = {}) {
 <script>
 (() => {
   function resolveInitialToken() {
+    try { sessionStorage.removeItem('agy_cli_bridge_token'); } catch {}
     const cfg = window.__ANTIGRAVITY_SIDECAR_CONFIG__;
     if (cfg && typeof cfg.token === 'string' && cfg.token.trim()) return cfg.token.trim();
     const rawSearch = (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__)
@@ -1508,16 +1509,23 @@ export function renderHtml({ mcpApp = false } = {}) {
     const q = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch : ('?' + rawSearch));
     const fromUrl = (q.get('token') || '').trim();
     if (fromUrl) {
-      try { sessionStorage.setItem('agy_cli_bridge_token', fromUrl); } catch {}
+      try {
+        if (location.search && (location.search.includes('token=') || location.search.includes('ticket='))) {
+          const cleanUrl = new URL(location.href);
+          cleanUrl.searchParams.delete('token');
+          cleanUrl.searchParams.delete('ticket');
+          history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        }
+      } catch {}
       return fromUrl;
     }
-    try { return (sessionStorage.getItem('agy_cli_bridge_token') || '').trim(); } catch { return ''; }
+    return '';
   }
 
   let token = resolveInitialToken();
   const authUrl = p => p;
   const authHeaders = json => {
-    const h = {};
+    const h = { 'x-requested-with': 'codepilot' };
     if (json) h['Content-Type'] = 'application/json';
     if (token) h['x-sidecar-token'] = token;
     return h;
@@ -1592,6 +1600,7 @@ export function renderHtml({ mcpApp = false } = {}) {
   let selectedCfgEngine = '';
   let activeComboId = '';
   let togglingBridge = false;
+  let permTouchedByUser = false;
 
   const ENGINE_COLORS = { dsh: '#38e8ff', pi: '#f472b6', codex: '#34d399', claude: '#fb923c', opencode: '#a78bfa', gemini: '#60a5fa', acp: '#2dd4bf' };
   const WEB_AI_PROMPT = [
@@ -1739,7 +1748,14 @@ export function renderHtml({ mcpApp = false } = {}) {
     if (task.status === 'stopped') return '已手动停止 · 第 ' + (task.step || 0) + ' 步';
     if (task.timedOut || task.phase === 'timeout') return '已达时长上限 · 已完成 ' + (task.step || 0) + ' 步' + (task.touchedFiles?.length ? (' · ' + task.touchedFiles.length + ' 文件') : '');
     if (task.status === 'failed') return '失败 · ' + (task.error || '执行异常').slice(0, 48);
-    const map = { starting: '正在启动', thinking: '深度思考中', tool: '正在调用工具', responding: '正在汇总结果' };
+    const map = {
+      starting: '正在启动',
+      thinking: '深度思考中',
+      tool: '正在调用工具',
+      responding: '正在汇总结果',
+      retrying: '断流重连等待中',
+      stopping: '正在停止'
+    };
     return 'Step ' + (task.step || 1) + ' · ' + (map[task.phase] || '执行中');
   }
 
@@ -2013,6 +2029,10 @@ export function renderHtml({ mcpApp = false } = {}) {
     if (cwdEl && !cwdEl.value) {
       cwdEl.value = all[0]?.cwd || settings.lastWorkspaces?.[0] || '';
     }
+    const permEl = document.getElementById('c-perm');
+    if (permEl && !permTouchedByUser && settings.defaultPermission && document.activeElement !== permEl) {
+      permEl.value = settings.defaultPermission;
+    }
 
     // DSH config banner
     const dsh = engines.dsh;
@@ -2192,7 +2212,6 @@ export function renderHtml({ mcpApp = false } = {}) {
     const val = (document.getElementById('auth-token-input')?.value || '').trim();
     if (!val) return;
     token = val;
-    try { sessionStorage.setItem('agy_cli_bridge_token', val); } catch {}
     await poll(true);
   });
 
@@ -2225,6 +2244,7 @@ export function renderHtml({ mcpApp = false } = {}) {
     dl.innerHTML = avail.map(m => '<option value="' + esc(m.value) + '">' + esc(m.label || m.value) + '</option>').join('');
   }
   document.getElementById('c-engine')?.addEventListener('change', refreshComposerDatalist);
+  document.getElementById('c-perm')?.addEventListener('change', () => { permTouchedByUser = true; });
 
   const comboControllers = [];
 
@@ -2788,7 +2808,10 @@ export function renderHtml({ mcpApp = false } = {}) {
         const cEng = document.getElementById('c-engine');
         if (cEng && target.engine) cEng.value = target.engine;
         const cPerm = document.getElementById('c-perm');
-        if (cPerm && target.permission) cPerm.value = target.permission;
+        if (cPerm && target.permission) {
+          cPerm.value = target.permission;
+          permTouchedByUser = true;
+        }
         const cModel = document.getElementById('c-model');
         if (cModel) cModel.value = '';
         const cCwd = document.getElementById('c-cwd');
@@ -3026,7 +3049,8 @@ export async function handleMonitorApiRequest({ route, body = {}, runner, dataDi
         prompt: body.prompt,
         cwd: targetCwd,
         role: body.role || '面板快速任务',
-        permission: body.permission || 'workspace-write',
+        permission: typeof body?.permission === 'string' && body.permission.trim() ? body.permission.trim() : undefined,
+        allowReadOnlyDowngrade: Boolean(body?.allowReadOnlyDowngrade),
         model: body.model || '',
         sessionId: body.sessionId || '',
         async: true
@@ -3038,6 +3062,19 @@ export async function handleMonitorApiRequest({ route, body = {}, runner, dataDi
   }
 
   return { status: 404, data: { ok: false, error: 'Not found' } };
+}
+
+function parseCookieValue(cookieHeader, name) {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return '';
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return '';
 }
 
 export function startMonitorServer({
@@ -3071,9 +3108,26 @@ export function startMonitorServer({
     }
   }
 
+  const SESSION_COOKIE_NAME = 'agy_cp_sess';
+  const expectedSessionCookie = createHmac('sha256', effectiveToken)
+    .update('agy-codepilot-cookie-v1')
+    .digest('hex');
+  const buildSessionCookieHeader = () => `${SESSION_COOKIE_NAME}=${expectedSessionCookie}; HttpOnly; SameSite=Strict; Path=/`;
+
   const verifyToken = candidate => {
     const a = Buffer.from(String(candidate || ''), 'utf8');
     const b = Buffer.from(effectiveToken, 'utf8');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+  };
+
+  const verifySessionCookie = req => {
+    const rawCookie = req.headers.cookie;
+    const cookieStr = Array.isArray(rawCookie) ? rawCookie.join('; ') : String(rawCookie || '');
+    const candidate = parseCookieValue(cookieStr, SESSION_COOKIE_NAME);
+    if (!candidate) return false;
+    const a = Buffer.from(candidate, 'utf8');
+    const b = Buffer.from(expectedSessionCookie, 'utf8');
     if (a.length !== b.length) return false;
     return timingSafeEqual(a, b);
   };
@@ -3084,11 +3138,24 @@ export function startMonitorServer({
     }
     const rawHeader = req.headers['x-sidecar-token'];
     const headerToken = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-    // State-mutating POST routes strictly require X-Sidecar-Token header (never query param)
-    if (req.method !== 'GET') {
-      return verifyToken(headerToken);
+    if (headerToken && verifyToken(headerToken)) {
+      return true;
     }
-    return verifyToken(headerToken || url.searchParams.get('token'));
+    if (req.method === 'GET') {
+      if (verifySessionCookie(req)) return true;
+      return verifyToken(url.searchParams.get('token'));
+    }
+    if (verifySessionCookie(req)) {
+      const secSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+      if (secSite && secSite !== 'same-origin' && secSite !== 'none') {
+        return false;
+      }
+      const hasCustomHdr = String(req.headers['x-requested-with'] || '').trim().toLowerCase() === 'codepilot'
+        || Object.hasOwn(req.headers, 'x-sidecar-token')
+        || String(req.headers['content-type'] || '').toLowerCase().includes('application/json');
+      return hasCustomHdr && isAllowedOrigin(req);
+    }
+    return false;
   };
 
   const server = createServer(async (req, res) => {
@@ -3104,6 +3171,34 @@ export function startMonitorServer({
     } catch {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Bad request');
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('ticket')) {
+      const ticket = url.searchParams.get('ticket') || '';
+      if (consumeDashboardTicket(ticket, dataDir)) {
+        res.writeHead(302, {
+          'Set-Cookie': buildSessionCookieHeader(),
+          'Location': '/',
+          'Cache-Control': 'no-store'
+        });
+        res.end();
+        return;
+      }
+      const wantsJson = String(req.headers.accept || '').includes('application/json');
+      res.writeHead(401, {
+        'Content-Type': wantsJson ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
+      res.end(
+        wantsJson
+          ? JSON.stringify({
+              ok: false,
+              code: 'invalid-ticket',
+              error: '一次性登录链接已过期或已使用，请重新调用 codepilot_dashboard 获取新链接'
+            })
+          : '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>链接已失效 · 驭码 CodePilot</title></head><body style="background:#0b0d13;color:#fecdd3;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',\'Microsoft YaHei\',sans-serif;padding:36px;"><h3>一次性登录链接已过期或已使用</h3><p style="margin-top:8px;color:#9aa6be;">一次性登录链接已过期或已使用，请重新调用 <code>codepilot_dashboard</code> 获取新链接。</p></body></html>'
+      );
       return;
     }
 
@@ -3126,9 +3221,11 @@ export function startMonitorServer({
     }
 
     if (req.method === 'GET' && url.pathname === '/') {
+      const hasValidQueryToken = url.searchParams.has('token') && verifyToken(url.searchParams.get('token'));
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store'
+        'Cache-Control': 'no-store',
+        ...(hasValidQueryToken ? { 'Set-Cookie': buildSessionCookieHeader() } : {})
       });
       res.end(renderHtml());
       return;

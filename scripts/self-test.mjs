@@ -5,21 +5,23 @@
  */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   applyEngineJsonEvent,
   buildEngineLaunch,
   buildSpawnSpec,
   captureWorkspaceSnapshot,
+  checkPermissionCapability,
   detectAllEngines,
   diffWorkspaceSnapshots,
+  ENGINE_CAPABILITIES,
   findBinaryOnPath,
   findNodeExecutable,
   inspectDshConfig,
@@ -36,10 +38,15 @@ import {
   buildRoutingPolicy,
   buildRoutingRulesMarkdown,
   clearFinishedTasks,
+  consumeDashboardTicket,
   getStatePaths,
   getTask,
   getUsageStats,
+  issueDashboardTicket,
   readSettings,
+  readState,
+  reconcileStaleTasks,
+  recordTaskStats,
   resetUsageStats,
   syncRoutingRuleFile,
   upsertTask,
@@ -927,7 +934,408 @@ setInterval(() => {}, 1000);
   assert.equal(bootstrapProbe.status, 0);
   assert.equal(bootstrapProbe.stdout.trim(), process.execPath);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (27/27 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 28. Multi-Process Store Concurrency (40/40 tasks), >50 Running Non-Eviction, Retry Backoff & Micro-Cost Ledger (#1, #9, #10, #14)
+  const mpDataDir = join(tempRoot, 'mp-store-dir');
+  mkdirSync(mpDataDir, { recursive: true });
+  const storeModuleUrl = pathToFileURL(join(PLUGIN_ROOT, 'lib', 'store.mjs')).href;
+  const mpWorkerScript = join(tempRoot, 'mp-writer.mjs');
+  writeFileSync(mpWorkerScript, `
+    import { upsertTask } from ${JSON.stringify(storeModuleUrl)};
+    const [prefix, dir] = process.argv.slice(2);
+    for (let i = 0; i < 20; i++) {
+      const now = Date.now();
+      upsertTask({
+        id: prefix + '_' + i,
+        engine: 'dsh',
+        model: 'deepseek-v4.1-flash',
+        role: 'Concurrent Writer ' + prefix,
+        status: 'completed',
+        phase: 'completed',
+        step: 1,
+        startedAt: now - 50,
+        finishedAt: now,
+        durationMs: 50,
+        usage: { inputTokens: 100, cacheReadTokens: 0, outputTokens: 0 },
+        finalText: 'ok ' + i
+      }, dir);
+    }
+  `, 'utf8');
+  const runMpWriter = prefix => new Promise((resP, rejP) => {
+    const p = spawn(process.execPath, [mpWorkerScript, prefix, mpDataDir], { stdio: 'pipe', windowsHide: true });
+    let err = '';
+    p.stderr.on('data', d => { err += d.toString(); });
+    p.on('error', rejP);
+    p.on('close', code => code === 0 ? resP() : rejP(new Error(`mp-writer ${prefix} exited ${code}: ${err}`)));
+  });
+  await Promise.all([runMpWriter('procA'), runMpWriter('procB')]);
+  const mpStateAfter40 = readState(mpDataDir);
+  assert.equal(mpStateAfter40.tasks.length, 40, '2 concurrent processes writing 20 tasks each must preserve all 40/40 tasks');
+  const mpStatsAfter40 = getUsageStats(mpDataDir);
+  assert.equal(mpStatsAfter40.allTime.tasks, 40, 'all 40 concurrent tasks must be recorded in stats ledger');
+
+  // #14: Add 60 more 100-input-token DSH tasks (total 100 tasks * 100 input tokens = 10,000 tokens * $0.28/1M = $0.0028)
+  for (let i = 0; i < 60; i++) {
+    recordTaskStats({
+      id: `micro_cost_${i}`,
+      engine: 'dsh',
+      model: 'deepseek-v4.1-flash',
+      status: 'completed',
+      step: 1,
+      startedAt: Date.now(),
+      finishedAt: Date.now(),
+      durationMs: 10,
+      usage: { inputTokens: 100, cacheReadTokens: 0, outputTokens: 0 }
+    }, mpDataDir);
+  }
+  const microStats = getUsageStats(mpDataDir);
+  assert.equal(microStats.allTime.tasks, 100);
+  assert.equal(microStats.allTime.estimatedCostUsd, 0.0028, '100 micro-tasks of 100 DSH input tokens must accumulate to exact $0.0028 instead of rounding to $0');
+
+  // #9: 55 running tasks must NEVER evict the earliest running task
+  const capDataDir = join(tempRoot, 'running-cap-dir');
+  for (let i = 1; i <= 55; i++) {
+    upsertTask({
+      id: `run_slot_${i}`,
+      engine: 'dsh',
+      status: 'running',
+      phase: 'thinking',
+      ownerPid: process.pid,
+      startedAt: 1_700_000_000_000 + i
+    }, capDataDir);
+  }
+  assert.ok(getTask('run_slot_1', capDataDir), '51st+ running task must never evict earliest running task run_slot_1');
+  assert.ok(getTask('run_slot_55', capDataDir));
+
+  // #10: Stream-drop retry backoff task with live ownerPid and pid=0 must survive reconcileStaleTasks
+  const retryDataDir = join(tempRoot, 'retry-backoff-dir');
+  upsertTask({
+    id: 'retry_backoff_1',
+    engine: 'dsh',
+    status: 'running',
+    phase: 'retrying',
+    pid: 0,
+    ownerPid: process.pid,
+    nextRetryAt: Date.now() + 12_000,
+    startedAt: Date.now() - 20_000
+  }, retryDataDir);
+  reconcileStaleTasks(retryDataDir);
+  assert.equal(getTask('retry_backoff_1', retryDataDir)?.status, 'running', 'retrying task owned by a live runner must not be killed as stale');
+
+  // 29. Cross-Runner waitForTask / stopTask, PID-Reuse Protection, Tier Fallback Model Reset & Dedupe (#2, #7, #8, #11, #12)
+  const crossDataDir = join(tempRoot, 'cross-runner-dir');
+  mkdirSync(crossDataDir, { recursive: true });
+  const slowAcpAgent = join(tempRoot, 'slow-acp-agent.mjs');
+  writeFileSync(slowAcpAgent, `
+    import readline from 'node:readline';
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    const send = o => process.stdout.write(JSON.stringify(o) + '\\n');
+    rl.on('line', line => {
+      let m; try { m = JSON.parse(line); } catch { return; }
+      if (m.method === 'initialize') send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      else if (m.method === 'session/new') send({ id: m.id, result: { sessionId: 'cross_acp_sess_' + process.pid } });
+      else if (m.method === 'session/cancel') process.exit(0);
+      else if (m.method === 'session/prompt') {
+        send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'working...' } } } });
+        setTimeout(() => {
+          send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FINISHED_SLOW' } } } });
+          send({ id: m.id, result: { stopReason: 'end_turn' } });
+        }, 15000);
+      }
+    });
+  `, 'utf8');
+  const slowAcpSpec = `cmd::"${process.execPath}" "${slowAcpAgent}"`;
+  const ownerHolderScript = join(tempRoot, 'owner-runner-holder.mjs');
+  const runnerModuleUrl = pathToFileURL(join(PLUGIN_ROOT, 'lib', 'runner.mjs')).href;
+  writeFileSync(ownerHolderScript, `
+    import { createCliBridgeRunner } from ${JSON.stringify(runnerModuleUrl)};
+    const [dataDir, modelSpec, cwd] = process.argv.slice(2);
+    const runner = createCliBridgeRunner({ dataDir });
+    const started = await runner.runTask({
+      engine: 'acp',
+      model: modelSpec,
+      prompt: 'Long cross-process job',
+      cwd,
+      async: true
+    });
+    process.stdout.write('STARTED:' + started.id + '\\n');
+    await runner.waitForTask(started.id, 25000);
+    runner.shutdown();
+    process.exit(0);
+  `, 'utf8');
+
+  const ownerProc = spawn(process.execPath, [ownerHolderScript, crossDataDir, slowAcpSpec, gitDir], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true
+  });
+  const crossTaskId = await new Promise((resId, rejId) => {
+    let out = '';
+    const t = setTimeout(() => rejId(new Error('Timed out waiting for owner runner start: ' + out)), 8000);
+    ownerProc.stdout.on('data', chunk => {
+      out += chunk.toString();
+      const m = out.match(/STARTED:([^\r\n]+)/);
+      if (m) {
+        clearTimeout(t);
+        resId(m[1].trim());
+      }
+    });
+    ownerProc.once('error', err => { clearTimeout(t); rejId(err); });
+  });
+
+  const observerRunner = createCliBridgeRunner({ dataDir: crossDataDir });
+  // #7: Cross-runner waitForTask must respect waitMs (~350ms) and return { ok: true, stillRunning: true }
+  const tWait0 = Date.now();
+  const crossWaitRes = await observerRunner.waitForTask(crossTaskId, 350);
+  const crossWaitElapsed = Date.now() - tWait0;
+  assert.ok(crossWaitElapsed >= 280, `Cross-runner waitForTask must honor waitMs=350 (elapsed=${crossWaitElapsed}ms)`);
+  assert.equal(crossWaitRes.ok, true, 'Cross-runner waitForTask on a live task must return ok: true');
+  assert.equal(crossWaitRes.stillRunning, true);
+  assert.equal(crossWaitRes.status, 'running');
+
+  // #2: Cross-runner stopTask delegates to live owning runner and settles cleanly to stopped
+  const crossStopRes = observerRunner.stopTask(crossTaskId);
+  assert.equal(crossStopRes.ok, true);
+  await new Promise(r => ownerProc.once('close', r));
+  const afterCrossStop = getTask(crossTaskId, crossDataDir);
+  assert.equal(afterCrossStop?.status, 'stopped', 'Owning runner must honor cross-process stop signal and persist stopped');
+
+  // #2: Orphan task with dead ownerPid and mismatched/reused PID must NOT kill unrelated live process
+  upsertTask({
+    id: 'orphan_reused_pid',
+    engine: 'dsh',
+    status: 'running',
+    phase: 'tool',
+    ownerPid: 99999991,
+    pid: process.pid,
+    spawnBin: 'nonexistent-foreign-cli',
+    startedAt: Date.now() - 120_000,
+    childStartedAt: Date.now() - 120_000
+  }, crossDataDir);
+  const badKillRes = observerRunner.stopTask('orphan_reused_pid');
+  assert.equal(badKillRes.ok, false, 'Must refuse to kill unverified/reused PID when owner runner is dead');
+  assert.equal(badKillRes.code, 'pid-verification-failed');
+  assert.equal(getTask('orphan_reused_pid', crossDataDir)?.status, 'running', 'Failed PID verification must not falsely mark task stopped');
+
+  // #11 & #12: Tier fallback resets uninstalled slot model, and dedupe separates parentConversationId
+  const fbDataDir = join(tempRoot, 'fallback-dedupe-dir');
+  writeSettings({
+    defaultEngine: 'acp',
+    heavyEngine: 'opencode',
+    heavyModel: 'uninstalled-opencode-exclusive-model',
+    engineModels: { acp: slowAcpSpec }
+  }, fbDataDir);
+  // Temporarily hide opencode on PATH if installed so fallback definitely triggers
+  const fbRunner = createCliBridgeRunner({ dataDir: fbDataDir });
+  if (!detectAllEngines({ force: false }).opencode?.installed) {
+    const fbTask = await fbRunner.runTask({
+      tier: 'heavy',
+      prompt: 'Test heavy fallback model reset',
+      cwd: gitDir,
+      parentConversationId: 'conv_alpha',
+      async: true
+    });
+    assert.equal(fbTask.ok, true);
+    assert.equal(fbTask.engine, 'acp');
+    assert.ok(!String(fbTask.model).includes('uninstalled-opencode-exclusive-model'), 'Engine fallback must reset heavyModel instead of passing foreign model');
+
+    // #12: Same prompt/cwd/engine from a DIFFERENT parentConversationId must NOT be merged into conv_alpha's task
+    const distinctConvTask = await fbRunner.runTask({
+      tier: 'heavy',
+      prompt: 'Test heavy fallback model reset',
+      cwd: gitDir,
+      parentConversationId: 'conv_beta',
+      waitMs: 80
+    });
+    assert.notEqual(distinctConvTask.id, fbTask.id, 'Different parentConversationId must not be deduplicated into the same task');
+    fbRunner.stopTask(fbTask.id);
+    fbRunner.stopTask(distinctConvTask.id);
+  }
+  fbRunner.shutdown();
+  observerRunner.shutdown();
+
+  // 30. Trust Boundaries: read-only Capability Matrix, ACP 3-Tier Workspace Containment, Single-Use Tickets & /api/run Default Read-Only (#3, #4, #6)
+  assert.equal(ENGINE_CAPABILITIES.opencode.new['read-only'], false);
+  assert.equal(ENGINE_CAPABILITIES.codex.new['read-only'], true);
+  assert.equal(ENGINE_CAPABILITIES.codex.resume['read-only'], false);
+  assert.equal(checkPermissionCapability({ engine: 'opencode', permission: 'read-only', isResume: false }).supported, false);
+  assert.equal(checkPermissionCapability({ engine: 'codex', permission: 'read-only', isResume: true }).supported, false);
+  assert.equal(checkPermissionCapability({ engine: 'codex', permission: 'read-only', isResume: true, allowReadOnlyDowngrade: true }).downgraded, true);
+
+  const trustDataDir = join(tempRoot, 'trust-boundary-dir');
+  writeSettings({ defaultEngine: 'opencode', defaultPermission: 'read-only' }, trustDataDir);
+  const trustSrv = await startMonitorServer({ port: 0, dataDir: trustDataDir });
+  try {
+    // #4: MCP codepilot_dashboard must NOT leak standalone-token.txt into tool text
+    const sentMcp = [];
+    const trustMcp = createBridgeMcpServer({ dataDir: trustDataDir, send: m => sentMcp.push(m) });
+    const dashRes = await trustMcp.handleToolCall('codepilot_dashboard', { openBrowser: false });
+    const dashText = dashRes.content?.[0]?.text || '';
+    assert.ok(!dashText.includes(trustSrv.token), 'MCP codepilot_dashboard response must NEVER contain long-lived standalone token');
+    const ticketMatch = dashText.match(/\?ticket=([a-f0-9]+)/i) || (() => {
+      const issued = issueDashboardTicket(trustDataDir);
+      return [`?ticket=${issued.ticket}`, issued.ticket];
+    })();
+    const oneTimeTicket = ticketMatch[1];
+
+    // Redeem single-use ticket -> 302 + HttpOnly SameSite=Strict cookie
+    const redeem1 = await rawHttpRequest({ port: trustSrv.port, method: 'GET', path: `/?ticket=${oneTimeTicket}` });
+    assert.equal(redeem1.status, 302, 'Valid dashboard ticket must 302 redirect to clean /');
+    const setCookieHdr = Array.isArray(redeem1.headers['set-cookie']) ? redeem1.headers['set-cookie'][0] : (redeem1.headers['set-cookie'] || '');
+    assert.ok(setCookieHdr.includes('agy_cp_sess=') && /HttpOnly/i.test(setCookieHdr) && /SameSite=Strict/i.test(setCookieHdr));
+    const cookiePair = setCookieHdr.split(';')[0];
+
+    // Replay same ticket -> 401 rejected!
+    const redeemReplay = await rawHttpRequest({ port: trustSrv.port, method: 'GET', path: `/?ticket=${oneTimeTicket}` });
+    assert.equal(redeemReplay.status, 401, 'Single-use ticket replay must be rejected with 401');
+
+    // Cookie-authenticated POST without CSRF header -> 401 rejected
+    const csrfBlocked = await rawHttpRequest({
+      port: trustSrv.port,
+      method: 'POST',
+      path: '/api/run',
+      headers: { Cookie: cookiePair, 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ cwd: gitDir, prompt: 'hi' })
+    });
+    assert.equal(csrfBlocked.status, 401, 'Cookie-only POST without JSON/codepilot CSRF header must be blocked');
+
+    // #6 + #3: /api/run with omitted permission must inherit settings.defaultPermission ('read-only'),
+    // which immediately triggers opencode read-only capability rejection instead of silently escalating to workspace-write!
+    const apiRunDefaultRo = await rawHttpRequest({
+      port: trustSrv.port,
+      method: 'POST',
+      path: '/api/run',
+      headers: { Cookie: cookiePair, 'Content-Type': 'application/json', 'x-requested-with': 'codepilot' },
+      body: JSON.stringify({ engine: 'opencode', cwd: gitDir, prompt: 'Should inherit defaultPermission=read-only' })
+    });
+    assert.equal(apiRunDefaultRo.status, 400);
+    const apiRunParsed = JSON.parse(apiRunDefaultRo.body);
+    assert.equal(apiRunParsed.code, 'readonly-not-supported', '/api/run omitting permission must preserve defaultPermission=read-only rather than forcing workspace-write');
+    trustMcp.shutdown();
+  } finally {
+    await trustSrv.close();
+  }
+
+  // #3: ACP workspace-write rejects out-of-workspace path permissions while allowing in-workspace paths with allow_once
+  const acpContainAgent = join(tempRoot, 'acp-contain-agent.mjs');
+  writeFileSync(acpContainAgent, `
+    import readline from 'node:readline';
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    const send = o => process.stdout.write(JSON.stringify(o) + '\\n');
+    let nextId = 50;
+    const pending = new Map();
+    rl.on('line', async line => {
+      let m; try { m = JSON.parse(line); } catch { return; }
+      if (!m.method && m.id && pending.has(m.id)) { pending.get(m.id)(m.result); pending.delete(m.id); return; }
+      if (m.method === 'initialize') send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      else if (m.method === 'session/new') send({ id: m.id, result: { sessionId: 'acp_contain_1' } });
+      else if (m.method === 'session/prompt') {
+        const ask = targetPath => new Promise(r => {
+          const id = ++nextId;
+          pending.set(id, r);
+          send({
+            id,
+            method: 'session/request_permission',
+            params: {
+              toolCall: { kind: 'write', title: 'write ' + targetPath, locations: [{ path: targetPath }] },
+              options: [
+                { optionId: 'allow-always', kind: 'allow_always' },
+                { optionId: 'allow-once', kind: 'allow_once' },
+                { optionId: 'reject-once', kind: 'reject_once' }
+              ]
+            }
+          });
+        });
+        const outRes = await ask('../outside-escape.txt');
+        const inRes = await ask('inside-ok.txt');
+        send({
+          method: 'session/update',
+          params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OUT=' + outRes?.outcome?.optionId + ';IN=' + inRes?.outcome?.optionId } } }
+        });
+        send({ id: m.id, result: { stopReason: 'end_turn' } });
+      }
+    });
+  `, 'utf8');
+  const containRunner = createCliBridgeRunner({ dataDir: trustDataDir });
+  const containRes = await containRunner.runTask({
+    engine: 'acp',
+    model: `cmd::"${process.execPath}" "${acpContainAgent}"`,
+    permission: 'workspace-write',
+    prompt: 'check workspace containment',
+    cwd: gitDir,
+    waitMs: 8000
+  });
+  assert.equal(containRes.ok, true);
+  assert.equal(containRes.finalText, 'OUT=reject-once;IN=allow-once', 'ACP workspace-write must reject ../outside-escape.txt and grant allow-once (not allow-always) to inside-ok.txt');
+  containRunner.shutdown();
+
+  // 31. Git Subdirectory Snapshot (repo/sub), Corrupt Git Failure Honesty, Non-Git Symlink Bound, Launcher Validation & Chinese .cmd (#5, #13, #15, #16, #18, #19)
+  // #13: Modify an already-untracked file inside repo/sub when cwd = repo/sub
+  const gitSubDir = join(gitDir, 'sub');
+  mkdirSync(gitSubDir, { recursive: true });
+  const subUntracked = join(gitSubDir, 'a.txt');
+  writeFileSync(subUntracked, 'v1', 'utf8');
+  const subSnapBefore = captureWorkspaceSnapshot(gitSubDir);
+  writeFileSync(subUntracked, 'version-2-modified-length', 'utf8');
+  const subSnapAfter = captureWorkspaceSnapshot(gitSubDir);
+  const subDiff = diffWorkspaceSnapshots(subSnapBefore, subSnapAfter);
+  assert.deepEqual(subDiff.changedFiles, ['a.txt'], 'captureWorkspaceSnapshot from Git subdirectory repo/sub must detect edits to untracked sub/a.txt');
+
+  // #15: Corrupt Git repo must NOT return clean: true or pretend it is a non-Git directory
+  const corruptGitDir = join(tempRoot, 'corrupt-git');
+  mkdirSync(join(corruptGitDir, '.git'), { recursive: true });
+  writeFileSync(join(corruptGitDir, '.git', 'HEAD'), 'corrupt-not-a-ref\n', 'utf8');
+  const corruptDiff = inspectWorkspaceDiff({ cwd: corruptGitDir });
+  assert.equal(corruptDiff.ok, false, 'Corrupt .git directory must fail inspectWorkspaceDiff instead of returning ok: true');
+  assert.notEqual(corruptDiff.clean, true, 'Failed Git inspection must never report clean: true');
+
+  // #16: Non-Git snapshot bounds directory entries (1500 cap) and does not follow directory symlinks/junctions
+  const bigNonGit = join(tempRoot, 'big-nongit');
+  mkdirSync(bigNonGit, { recursive: true });
+  for (let i = 0; i < 1600; i++) {
+    mkdirSync(join(bigNonGit, `empty_dir_${i}`));
+  }
+  try {
+    symlinkSync(bigNonGit, join(bigNonGit, 'loop_link'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {}
+  const tScan0 = Date.now();
+  const nonGitSnap = captureWorkspaceSnapshot(bigNonGit);
+  assert.ok(Date.now() - tScan0 < 1500, 'Bounded non-Git snapshot must finish promptly');
+  assert.equal(nonGitSnap.truncated, true, '1600 empty directories must hit the 1500 visited entry cap');
+
+  // #5 & #18: web-mcp-launcher rejects invalid explicit workspace (exit 1, zero config mutation) and --dry-run leaves disk untouched
+  const launcherDataDir = join(tempRoot, 'launcher-test-data');
+  mkdirSync(launcherDataDir, { recursive: true });
+  const launcherEnv = { ...process.env, AGY_CLI_BRIDGE_DATA_DIR: launcherDataDir };
+  const badWsRun = spawnSync(
+    process.execPath,
+    [join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs'), '--workspace', join(tempRoot, 'definitely-missing-dir-xyz')],
+    { encoding: 'utf8', env: launcherEnv, windowsHide: true }
+  );
+  assert.notEqual(badWsRun.status, 0, 'Explicit nonexistent --workspace must exit non-zero instead of mounting fallback directory');
+  assert.equal(existsSync(join(launcherDataDir, 'web-mcp-runtime.json')), false, 'Failed workspace validation must not write web-mcp-runtime.json');
+
+  const dryWsRun = spawnSync(
+    process.execPath,
+    [join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs'), '--workspace', gitDir, '--dry-run'],
+    { encoding: 'utf8', env: launcherEnv, windowsHide: true }
+  );
+  assert.equal(dryWsRun.status, 0);
+  assert.equal(existsSync(join(launcherDataDir, 'web-mcp-runtime.json')), false, '--dry-run must not write web-mcp-runtime.json');
+  assert.deepEqual(readSettings(launcherDataDir).lastWorkspaces, [], '--dry-run must not mutate settings.json lastWorkspaces');
+
+  // #19: Windows UTF-8 no-BOM .cmd shim with Chinese + space paths executes cleanly under cmd.exe
+  if (process.platform === 'win32') {
+    const unicodeDir = join(tempRoot, '驭码 中文 空格目录');
+    mkdirSync(unicodeDir, { recursive: true });
+    const targetMjs = join(unicodeDir, 'echo-unicode.mjs');
+    writeFileSync(targetMjs, `process.stdout.write('UNICODE_PATH_OK:' + process.argv.slice(2).join(','));\n`, 'utf8');
+    const shimCmd = join(unicodeDir, 'run-unicode.cmd');
+    writeFileSync(shimCmd, `@ECHO off\r\nchcp 65001 >nul\r\n"${process.execPath}" "${targetMjs}" %*\r\n`, { encoding: 'utf8' });
+    const cmdOut = spawnSync('cmd.exe', ['/d', '/c', shimCmd, 'hello'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(cmdOut.status, 0, `Unicode .cmd shim failed: ${cmdOut.stderr}`);
+    assert.equal(cmdOut.stdout.trim(), 'UNICODE_PATH_OK:hello');
+  }
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (31/31 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

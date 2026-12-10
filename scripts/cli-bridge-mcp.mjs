@@ -4,8 +4,8 @@ import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findNodeExecutable, inspectWorkspaceDiff, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
-import { createCliBridgeRunner, DEFAULT_WAIT_MS } from '../lib/runner.mjs';
-import { clearFinishedTasks, isProcessAlive, resolveDataDir, writeSettings } from '../lib/store.mjs';
+import { createCliBridgeRunner } from '../lib/runner.mjs';
+import { clearFinishedTasks, isProcessAlive, issueDashboardTicket, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -166,7 +166,10 @@ async function spawnDetachedDaemon(nodeBin, scriptArgs, { cwd = PLUGIN_ROOT, dat
   return Boolean(child.pid);
 }
 
-export async function ensureStandaloneDashboardUrl(dataDir, { autoSpawn = false, startWebMcp = false, openBrowser = false } = {}) {
+export async function ensureStandaloneDashboardUrl(
+  dataDir,
+  { autoSpawn = false, startWebMcp = false, openBrowser = false, issueTicket = true } = {}
+) {
   const port = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890) || 3890;
   const proxyPort = Number(process.env.AGY_WEB_MCP_PORT || 3006) || 3006;
   let alive = await probeLocalPort(port);
@@ -190,15 +193,18 @@ export async function ensureStandaloneDashboardUrl(dataDir, { autoSpawn = false,
       }
     } catch {}
   }
-  const tokenFile = join(dataDir, 'standalone-token.txt');
-  let token = '';
-  try {
-    if (existsSync(tokenFile)) token = readFileSync(tokenFile, 'utf8').trim();
-  } catch {}
-  if (!alive || !token) return { alive, url: '', opened: false };
-  const url = `http://127.0.0.1:${port}/?token=${token}`;
-  const opened = openBrowser ? openExternalBrowser(url) : false;
-  return { alive, url, opened };
+  if (!alive) return { alive: false, url: '', ticketUrl: '', opened: false };
+  const baseUrl = `http://127.0.0.1:${port}/`;
+  if (!issueTicket && !openBrowser) {
+    return { alive: true, url: baseUrl, ticketUrl: '', opened: false };
+  }
+  const { ticket } = issueDashboardTicket(dataDir, { ttlMs: 90_000 });
+  const ticketUrl = `${baseUrl}?ticket=${ticket}`;
+  if (openBrowser) {
+    const opened = openExternalBrowser(ticketUrl);
+    return { alive, url: baseUrl, ticketUrl: opened ? '' : ticketUrl, opened };
+  }
+  return { alive, url: baseUrl, ticketUrl, opened: false };
 }
 
 function readPluginVersion() {
@@ -315,7 +321,11 @@ export const TOOLS = [
         permission: {
           type: 'string',
           enum: ['read-only', 'workspace-write', 'full-access'],
-          description: 'Permission mode (defaults to workspace-write).'
+          description: 'Permission mode (defaults to configured defaultPermission, initially workspace-write).'
+        },
+        allowReadOnlyDowngrade: {
+          type: 'boolean',
+          description: 'Optional: when true, explicitly allow engines without hard OS/CLI read-only enforcement to run with prompt-level + post-run workspace snapshot guardrails instead of rejecting.'
         },
         model: {
           type: 'string',
@@ -353,6 +363,10 @@ export const TOOLS = [
         parentConversationId: {
           type: 'string',
           description: 'Optional owning Antigravity conversation ID.'
+        },
+        idempotencyKey: {
+          type: 'string',
+          description: 'Optional client-supplied idempotency key (up to 128 chars) to deduplicate retried in-flight worker requests.'
         }
       },
       additionalProperties: false
@@ -500,6 +514,8 @@ function compactTaskForMcp(task, { isList = false } = {}) {
       role: task.role,
       status: task.status,
       stillRunning: Boolean(task.stillRunning),
+      ...(task.timedOut ? { timedOut: true } : {}),
+      ...(task.escalated ? { escalated: true } : {}),
       step: task.step || 0,
       durationMs: task.durationMs || 0,
       usage: task.usage,
@@ -574,7 +590,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
     if (name === 'cli_worker_run') {
       if (args.waitOnly) {
         const key = args.taskId || args.sessionId;
-        const res = await runner.waitForTask(key, args.waitMs ?? DEFAULT_WAIT_MS);
+        const res = await runner.waitForTask(key, args.waitMs);
         return makeToolResult(res, !res.ok);
       }
       const res = await runner.runTask(args);
@@ -627,9 +643,14 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
         startWebMcp: isDefaultDataDir,
         openBrowser: Boolean(args?.openBrowser)
       });
-      const linkNote = standalone.url
-        ? `（也可在浏览器全屏打开：[驭码独立控制台](${standalone.url})${standalone.opened ? ' —— 已自动在浏览器弹出' : ''}）`
-        : '';
+      let linkNote = '';
+      if (standalone.opened && standalone.url) {
+        linkNote = `（已在系统浏览器自动弹出独立控制台：[驭码独立控制台](${standalone.url})）`;
+      } else if (!standalone.opened && standalone.ticketUrl) {
+        linkNote = `（也可在浏览器全屏打开：[驭码独立控制台（90秒一次性登录链接）](${standalone.ticketUrl})）`;
+      } else if (standalone.url) {
+        linkNote = `（也可在浏览器全屏打开：[驭码独立控制台](${standalone.url})）`;
+      }
       return {
         content: [{ type: 'text', text: `驭码 CodePilot 控制台已打开${linkNote}。请直接把上述 http://127.0.0.1 独立控制台链接一并贴给用户方便点击（切勿输出在 VS Code 插件中不可点击的 sidecar:// 链接）。` }],
         structuredContent: snap.data,
@@ -961,7 +982,8 @@ if (isMainModule()) {
       void ensureStandaloneDashboardUrl(resolveDataDir(), {
         autoSpawn: true,
         startWebMcp: true,
-        openBrowser: false
+        openBrowser: false,
+        issueTicket: false
       }).catch(() => {});
     }, 250);
     autoDaemonTimer.unref?.();

@@ -50,19 +50,60 @@ if ($normSrc -ieq $normDst) {
 $bootstrapDst = Join-Path $targetDir "scripts\node-bootstrap.cjs"
 $cliDst = Join-Path $targetDir "scripts\cli-bridge-cli.mjs"
 
+function Format-CmdPath([string]$p) {
+  if ([string]::IsNullOrWhiteSpace($p)) { return $p }
+  $normalized = $p.Replace('/', '\')
+  $mappings = @(
+    @{ EnvVal = $env:APPDATA;      Token = "%APPDATA%" },
+    @{ EnvVal = $env:LOCALAPPDATA; Token = "%LOCALAPPDATA%" },
+    @{ EnvVal = $env:USERPROFILE;  Token = "%USERPROFILE%" }
+  )
+  foreach ($m in $mappings) {
+    $prefix = [string]$m.EnvVal
+    if ([string]::IsNullOrWhiteSpace($prefix)) { continue }
+    $prefix = $prefix.Replace('/', '\').TrimEnd('\')
+    if ($normalized.Equals($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      return $m.Token
+    }
+    if ($normalized.StartsWith("$prefix\", [System.StringComparison]::OrdinalIgnoreCase)) {
+      return $m.Token + $normalized.Substring($prefix.Length)
+    }
+  }
+  return $normalized
+}
+
+function Write-CmdShimUtf8NoBom([string]$cmdPath, [string]$cmdContent) {
+  [System.IO.File]::WriteAllText($cmdPath, $cmdContent, (New-Object System.Text.UTF8Encoding($false)))
+}
+
 # 3. 自动补齐全局快捷入口（dsh 桌面版桥接 & agy-web-mcp）并探测可用 CLI
 $npmGlobalBin = Join-Path $env:APPDATA "npm"
 if (Test-Path $npmGlobalBin) {
   $webCmdPath = Join-Path $npmGlobalBin "agy-web-mcp.cmd"
-  "@ECHO off`r`nnode `"$bootstrapDst`" `"$targetDir\scripts\web-mcp-launcher.mjs`" --open %*`r`n" | Set-Content -Path $webCmdPath -Encoding ASCII
-  if (-not (Get-Command dsh -ErrorAction SilentlyContinue)) {
+  $cmdBootstrap = Format-CmdPath $bootstrapDst
+  $cmdWebLauncher = Format-CmdPath (Join-Path $targetDir "scripts\web-mcp-launcher.mjs")
+  $webCmdContent = "@ECHO off`r`nchcp 65001 >nul`r`nnode `"$cmdBootstrap`" `"$cmdWebLauncher`" --open %*`r`n"
+  Write-CmdShimUtf8NoBom $webCmdPath $webCmdContent
+
+  $dshCmdCandidate = Join-Path $npmGlobalBin "dsh.cmd"
+  $existingDsh = Get-Command dsh -ErrorAction SilentlyContinue | Select-Object -First 1
+  $shouldBridgeDsh = (-not $existingDsh)
+  if (-not $shouldBridgeDsh -and $existingDsh.Source -ieq $dshCmdCandidate) {
+    $rawExistingDsh = Get-Content -Raw -Path $dshCmdCandidate -ErrorAction SilentlyContinue
+    if ($rawExistingDsh -match '\?|\.dsh[\\/]dsh-runtimes') {
+      $shouldBridgeDsh = $true
+    }
+  }
+  if ($shouldBridgeDsh) {
     $dshJson = & node $bootstrapDst $cliDst dsh-desktop
     if ($dshJson -and $dshJson.Trim() -ne "null") {
       $dshObj = $dshJson | ConvertFrom-Json
       if ($dshObj.nodeExe -and $dshObj.binJs) {
-        $dshCmdPath = Join-Path $npmGlobalBin "dsh.cmd"
-        "@ECHO off`r`n`"$($dshObj.nodeExe)`" `"$($dshObj.binJs)`" %*`r`n" | Set-Content -Path $dshCmdPath -Encoding ASCII
-        Write-Host "[OK] 已自动桥接 DeepSeek Harness 桌面版 CLI -> $dshCmdPath" -ForegroundColor Green
+        $cmdDshNode = Format-CmdPath ([string]$dshObj.nodeExe)
+        $cmdDshBin = Format-CmdPath ([string]$dshObj.binJs)
+        $dshCmdContent = "@ECHO off`r`nchcp 65001 >nul`r`n`"$cmdDshNode`" `"$cmdDshBin`" %*`r`n"
+        Write-CmdShimUtf8NoBom $dshCmdCandidate $dshCmdContent
+        Write-Host "[OK] 已自动桥接 DeepSeek Harness 桌面版 CLI -> $dshCmdCandidate" -ForegroundColor Green
       }
     }
   }

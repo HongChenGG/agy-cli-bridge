@@ -59,7 +59,7 @@ flowchart LR
 | **Claude Code (`claude`)** | `claude -p --output-format stream-json` | Rich `stream-json` telemetry, `--resume` continuity, and automatic third-party gateway (`CC Switch` / `NewAPI`) sanitization |
 | **OpenCode (`opencode`)** | `opencode run --format json` | Multi-provider open-source coding CLI (auto-converts long/multiline prompts into `--file` attachments) |
 | **Gemini CLI (`gemini`)** | `gemini --output-format stream-json` | Official Google CLI engine with `--approval-mode yolo` and session resumption |
-| **Universal ACP (`acp`)** | `ACP JSON-RPC 2.0 (stdio)` | Zero-adapter support for ACP CLIs (`kimi`, `qwen`, `codebuddy`, `mcode`, `hermes`, `grok`, or `cmd::<cmd>`) with protocol-level read-only permission guards |
+| **Universal ACP (`acp`)** | `ACP JSON-RPC 2.0 (stdio)` | Zero-adapter support for ACP CLIs (`kimi`, `qwen`, `codebuddy`, `mcode`, `hermes`, `grok`, or `cmd::<cmd>`) with protocol-level read-only & workspace-boundary permission guards |
 
 > Only **one** installed CLI is required to get started. CodePilot auto-detects installed binaries in `<15ms` (zero child-process polling) and lights them up in the dashboard.
 
@@ -93,7 +93,7 @@ When routing a cost-effective coding model like `deepseek-v4.1-flash` across dif
 * **🔧 Third-Party Gateway (`CC Switch` / `NewAPI` / `LiteLLM`) Auto-Fixes**:
   * Transparently strips accidental trailing `/v1` from `~/.claude/settings.json`'s `ANTHROPIC_BASE_URL` via a temporary `--settings` patch (preventing `/v1/v1/messages` HTTP 404s without touching auth tokens);
   * Filters out Claude Code's synthetic $5/M fallback cost on `costBasis: "unknown"` third-party models so cost telemetry reflects true model pricing.
-* **🛡️ Workspace Snapshot Guardrails + Anti-Recursion + `review` Preset**: Captures Git HEAD & file snapshots before/after runs to flag unauthorized commits or read-only mutations, strips host session variables & blocks nested dispatch, and provides `preset: "review"` for read-only cross-model diff reviews.
+* **🛡️ Pre-Execution Read-Only Capability Matrix + Post-Run Snapshot Tamper Audit + Anti-Recursion**: Honestly separates pre-execution restrictions from post-run auditing—in `read-only` / `preset: "review"` mode, `DSH / Pi / Codex (new sessions) / Claude / Gemini / ACP` enforce **pre-execution read-only restrictions or protocol-level permission blocks** (`ACP` also enforces per-call workspace path containment in `workspace-write` mode), whereas unsupported combinations (`OpenCode` and `Codex` resumed sessions) are **rejected upfront by default** unless `allowReadOnlyDowngrade: true` is explicitly passed; Git HEAD & physical file snapshots act strictly as **Post-run Snapshot Tamper Audit & Alerting** (rather than pre-execution sandboxing) to flag unexpected mutations or unauthorized commits, alongside host session env stripping and anti-recursion locks.
 * **♻️ Seamless Legacy Node 10 Coexistence (`node-bootstrap.cjs`)**: Even when your global `nvm` stays pinned on Node 10/14 for legacy projects, all MCP, Sidecar, Web Bridge, and installer scripts transparently discover and switch to your installed Node >= 20 runtime (NVM / fnm / Volta / DSH runtime).
 * **📊 Persistent Token & Cache-Savings Ledger + ⚡ `0.1s` `cli_workspace_diff`**: Tracks daily, all-time, and per-engine tokens/cache savings across task history clears, and gives any IDE or Web AI instant read-only `git status` + unified `git diff` review (including **untracked new file contents** and UTF-8 paths).
 

@@ -59,7 +59,7 @@ flowchart LR
 | **Claude Code (`claude`)** | `claude -p --output-format stream-json` | 原生 `stream-json` 流式遥测、CC Switch 第三方网关无缝兼容与 `--resume` 上下文续接 |
 | **OpenCode (`opencode`)** | `opencode run --format json` | 多模型开源编程 CLI（超长指令自动转 `--file` 防命令行截断） |
 | **Gemini CLI (`gemini`)** | `gemini --output-format stream-json` | Google 官方命令行引擎（支持 `--approval-mode yolo` 与 `--resume` 会话续接） |
-| **Universal ACP (`acp`)** | `ACP JSON-RPC 2.0 (stdio)` | 免适配通吃支持 ACP 的国产/开源 CLI（`kimi`、`qwen`、`codebuddy`、`mcode`、`hermes`、`grok` 或 `cmd::自定义命令`），自带只读权限协议拦截 |
+| **Universal ACP (`acp`)** | `ACP JSON-RPC 2.0 (stdio)` | 免适配通吃支持 ACP 的国产/开源 CLI（`kimi`、`qwen`、`codebuddy`、`mcode`、`hermes`、`grok` 或 `cmd::自定义命令`），自带只读与工作区路径边界协议拦截 |
 
 > 本机只需安装其中任意 **1 个或多个** CLI 即可使用；可视化面板会自动点亮本机已安装的引擎，点卡片即可一键切换默认执行器。
 
@@ -94,7 +94,7 @@ flowchart LR
   * **Claude Code `/v1/v1/messages` 404 自动修剪**：当检测到 `~/.claude/settings.json` 中 `ANTHROPIC_BASE_URL` 误带 OpenAI 风格的 `/v1` 尾缀时，自动通过临时 `--settings` 无感去尾缀（全程不读取、不触碰任何 API Key / Auth Token），并自动剥离 `[1m]` 模型后缀；
   * **第三方模型防虚高计费**：自动屏蔽 Claude Code 对未知第三方模型按官方 Opus（$5/M）虚算 18 倍的假账单，改按真实模型费率精准记账。
 * **📁 弹窗选工作区 + 🌐 零黑框网页桥 + 🚀 防拦截开机静默自启**：内置原生文件夹选择框、一键导出 `.md` 网页协作指令，以及基于 `HKCU\Run` + `conhost --headless` 的 Windows 无黑框开机自启（彻底规避火绒 / Windows Defender 对启动目录 `.vbs` 脚本的拦截报错）。
-* **🛡️ 物理快照护栏 + 递归防套娃 + 只读 `review` 模式**：执行前后自动采集 Git HEAD 与文件物理快照，拦截并提示只读越权改动与未授权 `git commit`；自动剥离宿主会话环境变量并注入防递归锁；支持 `preset: "review"` 一键只读交叉代码审查（自动打包含**未跟踪新建文件**与中文路径的完整 `git diff`）。
+* **🛡️ 事前只读准入矩阵 + 事后篡改审计与越权告警 + 递归防套娃 + `review` 模式**：诚实区分事前隔离与事后审计——在 `read-only` / `preset: "review"` 模式下，`DSH / Pi / Codex(新建) / Claude / Gemini / ACP` 执行**事前只读限制或协议级权限拦截**（`ACP` 在 `workspace-write` 下亦强制校验工作区路径包含关系），而不支持原生强制只读的组合（`OpenCode` 以及 `Codex` 恢复会话 `codex exec resume`）**默认前置拒绝**，除非显式传入 `allowReadOnlyDowngrade: true`；执行前后采集的 Git HEAD 与文件物理快照定位为**事后篡改审计与越权告警（Post-run Snapshot Tamper Audit & Alerting）**而非事前沙箱，用于检测并告警意外文件修改与未授权 `git commit`；同时自动剥离宿主会话环境变量并注入防递归锁。
 * **♻️ 全局 Node 10 老项目零冲突共存（`node-bootstrap.cjs`）**：即使日常终端用 `nvm use 10` 锁定老项目环境，插件入口与安装脚本也能在 Node 10 下无感定位并热切至本机 NVM / fnm / Volta / DSH 自带的 Node >= 20 运行时，无需来回 `nvm use`。
 * **📊 永久 Token 与缓存省费统计看板 + ⚡ `cli_workspace_diff` 秒级只读验收**：按**今日 / 历史累计 / 分引擎明细**永久记账（清空任务列表不丢账本），0.1 秒直出工作区 `git status`、已修改与**新建未跟踪文件**统一 `git diff` 供主脑逐行审查。
 
