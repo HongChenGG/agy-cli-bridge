@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -53,7 +53,7 @@ import {
   upsertTask,
   writeSettings
 } from '../lib/store.mjs';
-import { isPermissionAllowedInWorkspaceWrite } from '../lib/acp-client.mjs';
+import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
 import { createCliBridgeRunner, detectEscalationSignal, isRecoverableStreamDrop, normalizeWorkerEnv } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
@@ -1295,6 +1295,14 @@ setInterval(() => {}, 1000);
   const subInspect = inspectWorkspaceDiff({ cwd: gitSubDir });
   assert.equal(subInspect.ok, true);
   assert.deepEqual(subInspect.untrackedFiles, ['a.txt'], 'inspectWorkspaceDiff from repo/sub must not leak ../root-only-untracked.txt');
+  const nativeGitDir = (realpathSync.native || realpathSync)(gitDir);
+  assert.equal(isWithinWorkspace(join(nativeGitDir, 'inside.js'), gitDir), true, 'isWithinWorkspace must match expanded native realpath against Windows 8.3 / symlinked baseDir');
+  if (process.platform === 'win32' && /^[A-Z]:/.test(nativeGitDir)) {
+    const lowerDriveGitDir = nativeGitDir[0].toLowerCase() + nativeGitDir.slice(1);
+    const lowerInspect = inspectWorkspaceDiff({ cwd: lowerDriveGitDir });
+    assert.equal(lowerInspect.ok, true);
+    assert.ok(lowerInspect.untrackedFiles.includes('root-only-untracked.txt'), 'Lowercase Windows drive letter cwd must match git --show-toplevel root');
+  }
 
   // #15: Corrupt Git repo must NOT return clean: true or pretend it is a non-Git directory
   const corruptGitDir = join(tempRoot, 'corrupt-git');
