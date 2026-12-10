@@ -32,17 +32,21 @@ function getCurrentNodeMajor() {
   return parseInt(String(ver).split('.')[0], 10) || 0;
 }
 
-function probeNodeVersion(binPath) {
+function probeNodeVersion(binPath, extraEnv) {
   if (!binPath || !fs.existsSync(binPath)) return null;
   try {
     var st = fs.statSync(binPath);
     if (!st.isFile()) return null;
-    var res = cp.execFileSync(binPath, ['-p', 'process.versions.node'], {
+    var opts = {
       encoding: 'utf8',
-      timeout: 2500,
+      timeout: 3000,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore']
-    });
+    };
+    if (extraEnv) {
+      opts.env = Object.assign({}, process.env, extraEnv);
+    }
+    var res = cp.execFileSync(binPath, ['-p', 'process.versions.node'], opts);
     return parseSemverTuple(String(res || '').trim());
   } catch (_err) {
     return null;
@@ -88,7 +92,33 @@ function findDshBundledNode(home) {
   return '';
 }
 
-function findModernNodeBinary(env, home) {
+function findAntigravityElectronBinary(env, home) {
+  env = env || process.env;
+  home = home || os.homedir();
+  var candidates = [];
+  if (process.platform === 'win32') {
+    if (env.APPDATA) candidates.push(path.join(env.APPDATA, 'Antigravity', 'bin', 'agy-node.exe'));
+    if (env.LOCALAPPDATA) candidates.push(path.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe'));
+    if (env.ProgramFiles) candidates.push(path.join(env.ProgramFiles, 'Antigravity', 'Antigravity.exe'));
+    if (env['ProgramFiles(x86)']) candidates.push(path.join(env['ProgramFiles(x86)'], 'Antigravity', 'Antigravity.exe'));
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/Antigravity.app/Contents/MacOS/Antigravity');
+    candidates.push(path.join(home, 'Applications', 'Antigravity.app', 'Contents', 'MacOS', 'Antigravity'));
+  } else {
+    candidates.push('/usr/bin/antigravity');
+    candidates.push('/usr/local/bin/antigravity');
+    candidates.push('/opt/Antigravity/antigravity');
+  }
+  for (var i = 0; i < candidates.length; i++) {
+    var cand = candidates[i];
+    if (!cand || !fs.existsSync(cand)) continue;
+    var ver = probeNodeVersion(cand, { ELECTRON_RUN_AS_NODE: '1' });
+    if (ver && ver[0] >= MIN_NODE_MAJOR) return cand;
+  }
+  return '';
+}
+
+function findModernNodeRuntime(env, home) {
   env = env || process.env;
   home = home || os.homedir();
   var isWin = process.platform === 'win32';
@@ -98,18 +128,17 @@ function findModernNodeBinary(env, home) {
   var explicit = String(env.AGY_NODE_BIN || '').trim();
   if (explicit && fs.existsSync(explicit)) {
     var explicitVer = probeNodeVersion(explicit);
-    if (explicitVer && explicitVer[0] >= MIN_NODE_MAJOR) return explicit;
+    if (explicitVer && explicitVer[0] >= MIN_NODE_MAJOR) return { bin: explicit, electronAsNode: false };
   }
 
-  // 2. NVM (Windows NVM_HOME / common D:\nvm, C:\nvm / POSIX ~/.nvm)
+  // 2. NVM (Windows NVM_HOME / %APPDATA%\nvm / D:\nvm / C:\nvm & POSIX $NVM_DIR / ~/.nvm)
   var nvmRoots = isWin
     ? [env.NVM_HOME, env.APPDATA && path.join(env.APPDATA, 'nvm'), 'D:\\nvm', 'C:\\nvm', path.join(home, 'nvm')]
     : [env.NVM_DIR && path.join(env.NVM_DIR, 'versions', 'node'), path.join(home, '.nvm', 'versions', 'node')];
-  var nvmSub = isWin ? [] : ['bin'];
-  var nvmMatches = collectVersionedBinariesFromRoots(nvmRoots.filter(Boolean), nvmSub, isWin);
-  if (nvmMatches.length > 0) return nvmMatches[0].bin;
+  var nvmMatches = collectVersionedBinariesFromRoots(nvmRoots.filter(Boolean), isWin ? [] : ['bin'], isWin);
+  if (nvmMatches.length > 0) return { bin: nvmMatches[0].bin, electronAsNode: false };
 
-  // 3. fnm
+  // 3. fnm (Windows, macOS Application Support, Linux XDG)
   var fnmRoots = isWin
     ? [
         env.FNM_DIR && path.join(env.FNM_DIR, 'node-versions'),
@@ -119,11 +148,12 @@ function findModernNodeBinary(env, home) {
       ]
     : [
         env.FNM_DIR && path.join(env.FNM_DIR, 'node-versions'),
+        path.join(home, 'Library', 'Application Support', 'fnm', 'node-versions'),
         path.join(home, '.local', 'share', 'fnm', 'node-versions'),
         path.join(home, '.fnm', 'node-versions')
       ];
   var fnmMatches = collectVersionedBinariesFromRoots(fnmRoots.filter(Boolean), isWin ? ['installation'] : ['installation', 'bin'], isWin);
-  if (fnmMatches.length > 0) return fnmMatches[0].bin;
+  if (fnmMatches.length > 0) return { bin: fnmMatches[0].bin, electronAsNode: false };
 
   // 4. Volta
   var voltaRoots = [
@@ -131,9 +161,35 @@ function findModernNodeBinary(env, home) {
     path.join(home, '.volta', 'tools', 'image', 'node')
   ].filter(Boolean);
   var voltaMatches = collectVersionedBinariesFromRoots(voltaRoots, isWin ? [] : ['bin'], isWin);
-  if (voltaMatches.length > 0) return voltaMatches[0].bin;
+  if (voltaMatches.length > 0) return { bin: voltaMatches[0].bin, electronAsNode: false };
 
-  // 5. Standard system / Homebrew / Scoop / PATH installs (excluding current legacy executable)
+  // 5. mise / asdf / n
+  var miseRoots = [
+    env.MISE_DATA_DIR && path.join(env.MISE_DATA_DIR, 'installs', 'node'),
+    isWin && env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'mise', 'installs', 'node'),
+    path.join(home, '.local', 'share', 'mise', 'installs', 'node')
+  ].filter(Boolean);
+  var miseMatches = collectVersionedBinariesFromRoots(miseRoots, ['bin'], isWin);
+  if (miseMatches.length > 0) return { bin: miseMatches[0].bin, electronAsNode: false };
+
+  if (!isWin) {
+    var asdfRoots = [
+      env.ASDF_DATA_DIR && path.join(env.ASDF_DATA_DIR, 'installs', 'nodejs'),
+      path.join(home, '.asdf', 'installs', 'nodejs')
+    ].filter(Boolean);
+    var asdfMatches = collectVersionedBinariesFromRoots(asdfRoots, ['bin'], false);
+    if (asdfMatches.length > 0) return { bin: asdfMatches[0].bin, electronAsNode: false };
+
+    var nRoots = [
+      env.N_PREFIX && path.join(env.N_PREFIX, 'n', 'versions', 'node'),
+      '/usr/local/n/versions/node',
+      path.join(home, 'n', 'versions', 'node')
+    ].filter(Boolean);
+    var nMatches = collectVersionedBinariesFromRoots(nRoots, ['bin'], false);
+    if (nMatches.length > 0) return { bin: nMatches[0].bin, electronAsNode: false };
+  }
+
+  // 6. Standard system / Homebrew (including keg-only node@24/22/20) / Scoop / PATH installs
   var staticCandidates = isWin
     ? [
         path.join(env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
@@ -142,10 +198,16 @@ function findModernNodeBinary(env, home) {
         path.join(home, 'scoop', 'apps', 'nodejs-lts', 'current', 'node.exe')
       ]
     : [
+        '/opt/homebrew/opt/node@24/bin/node',
+        '/opt/homebrew/opt/node@22/bin/node',
+        '/opt/homebrew/opt/node@20/bin/node',
         '/opt/homebrew/bin/node',
+        '/usr/local/opt/node@24/bin/node',
+        '/usr/local/opt/node@22/bin/node',
+        '/usr/local/opt/node@20/bin/node',
         '/usr/local/bin/node',
         '/usr/bin/node',
-        path.join(home, '.local', 'share', 'mise', 'installs', 'node', 'latest', 'bin', 'node')
+        path.join(home, '.local', 'share', 'mise', 'shims', 'node')
       ];
 
   var pathDirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
@@ -166,17 +228,27 @@ function findModernNodeBinary(env, home) {
       checked[realCand] = true;
     } catch (_e2) {}
     var ver = probeNodeVersion(cand);
-    if (ver && ver[0] >= MIN_NODE_MAJOR) return cand;
+    if (ver && ver[0] >= MIN_NODE_MAJOR) return { bin: cand, electronAsNode: false };
   }
 
-  // 6. Last-resort zero-install fallback: DeepSeek Harness bundled Node 24 runtime
+  // 7. Bundled runtimes: DeepSeek Harness Node 24 or Antigravity built-in Electron Node >= 20
   var dshNode = findDshBundledNode(home);
   if (dshNode) {
     var dshVer = probeNodeVersion(dshNode);
-    if (dshVer && dshVer[0] >= MIN_NODE_MAJOR) return dshNode;
+    if (dshVer && dshVer[0] >= MIN_NODE_MAJOR) return { bin: dshNode, electronAsNode: false };
   }
 
-  return '';
+  var agyElectron = findAntigravityElectronBinary(env, home);
+  if (agyElectron) {
+    return { bin: agyElectron, electronAsNode: true };
+  }
+
+  return null;
+}
+
+function findModernNodeBinary(env, home) {
+  var rt = findModernNodeRuntime(env, home);
+  return rt ? rt.bin : '';
 }
 
 function resolveTargetScript(targetArg) {
@@ -224,18 +296,22 @@ function runTarget(argv) {
     return;
   }
 
-  var modernNode = findModernNodeBinary();
-  if (!modernNode) {
+  var modernRt = findModernNodeRuntime();
+  if (!modernRt || !modernRt.bin) {
     process.stderr.write(
       '[agy-cli-bridge] Current Node.js is ' + process.version + ', and no Node.js >= ' + MIN_NODE_MAJOR +
-      ' runtime was found (checked NVM, fnm, Volta, PATH, and DSH runtime). Install Node >= 20 or set AGY_NODE_BIN.\n'
+      ' runtime was found (checked NVM, fnm, Volta, mise, asdf, n, Homebrew, PATH, DSH, and Antigravity). Install Node >= 20 or set AGY_NODE_BIN.\n'
     );
     process.exit(1);
   }
 
+  var modernNode = modernRt.bin;
   var childEnv = Object.assign({}, process.env, {
     AGY_BOOTSTRAP_PARENT_PID: String(process.pid)
   });
+  if (modernRt.electronAsNode) {
+    childEnv.ELECTRON_RUN_AS_NODE = '1';
+  }
   var child = cp.spawn(modernNode, [targetPath].concat(args.slice(1)), {
     cwd: process.cwd(),
     stdio: 'inherit',

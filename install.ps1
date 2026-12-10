@@ -84,6 +84,10 @@ Write-Host "`n[DSH 配置检查] $syncOut" -ForegroundColor Yellow
 
 Write-Host "`n安装完成！" -ForegroundColor Green
 Write-Host "1. 重启 Antigravity（或在设置 -> 插件 中确认启用 '驭码 CodePilot'）。"
-Write-Host "2. 平时项目可继续保留 nvm Node 10/14，插件会自动通过 node-bootstrap.cjs 热切至 $modernNode。"
+if ($nodeVer -match '^v?(\d+)\.' -and [int]$Matches[1] -lt 20) {
+  Write-Host "2. 平时老项目可继续保留 nvm $nodeVer，插件会自动通过 node-bootstrap.cjs 热切至 $modernNode。"
+} else {
+  Write-Host "2. 运行时已就绪 ($nodeVer)，支持 Node 20+ 原生直跑及 nvm 多版本无缝共存。"
+}
 Write-Host "3. 在右侧栏点击 '+' 打开 '驭码' 面板即可实时监控所有本地 CLI 任务与 Token 消耗。"
 Write-Host "4. 如需在浏览器独立打开面板预览，可运行：node `"$bootstrapDst`" `"$targetDir\sidecars\monitor\main.mjs`" --port 3890"

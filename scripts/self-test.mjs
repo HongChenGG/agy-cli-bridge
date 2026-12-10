@@ -832,7 +832,7 @@ rl.on('line', async line => {
   assert.equal(acpResumeRes.guardrailWarnings, undefined);
   acpRunner.shutdown();
 
-  // Skill CLI wrapper smoke check (`engines` + `diff`)
+  // Skill CLI wrapper smoke check (`engines` + `diff`) & multi-Node compatibility check
   const cliEngines = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'node-bootstrap.cjs'), join(PLUGIN_ROOT, 'scripts', 'cli-bridge-cli.mjs'), 'engines', '--data-dir', routeDataDir], {
     encoding: 'utf8',
     windowsHide: true
@@ -840,7 +840,16 @@ rl.on('line', async line => {
   assert.equal(cliEngines.status, 0);
   assert.equal(JSON.parse(cliEngines.stdout).ok, true);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (25/25 suites green, detectAllEngines=${elapsed}ms)!`);
+  // Verify open-source Node >= 20 direct in-process execution (zero extra child process when already on Node >= 20)
+  const bootstrapProbe = spawnSync(
+    process.execPath,
+    [join(PLUGIN_ROOT, 'scripts', 'node-bootstrap.cjs'), '--find-node'],
+    { encoding: 'utf8', windowsHide: true }
+  );
+  assert.equal(bootstrapProbe.status, 0);
+  assert.equal(bootstrapProbe.stdout.trim(), process.execPath);
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (26/26 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
