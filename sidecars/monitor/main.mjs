@@ -1707,15 +1707,19 @@ export function renderHtml({ mcpApp = false } = {}) {
     return String(v);
   }
 
-  function statusIcon(status) {
+  function statusIcon(status, timedOut) {
     if (status === 'running') {
       return '<svg class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="rgba(56,232,255,0.22)" stroke-width="2.6"/><path d="M21 12a9 9 0 0 0-9-9" stroke="#38e8ff" stroke-width="2.6" stroke-linecap="round"/></svg>';
     }
     if (status === 'completed') {
       return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="rgba(52,211,153,0.16)" stroke="#34d399" stroke-width="1.8"/><path d="M8.5 12.2l2.3 2.4 4.8-5" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     }
-    if (status === 'stopped') {
-      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="rgba(251,191,36,0.14)" stroke="#fbbf24" stroke-width="1.8"/><rect x="9" y="9" width="6" height="6" rx="1" fill="#fbbf24"/></svg>';
+    if (status === 'stopped' || timedOut) {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="rgba(251,191,36,0.14)" stroke="#fbbf24" stroke-width="1.8"/>'
+        + (timedOut
+          ? '<path d="M12 7.8v4.6l3 1.8" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+          : '<rect x="9" y="9" width="6" height="6" rx="1" fill="#fbbf24"/>')
+        + '</svg>';
     }
     return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="rgba(251,113,133,0.16)" stroke="#fb7185" stroke-width="1.8"/><path d="M9.5 9.5l5 5m0-5l-5 5" stroke="#fb7185" stroke-width="2" stroke-linecap="round"/></svg>';
   }
@@ -1733,6 +1737,7 @@ export function renderHtml({ mcpApp = false } = {}) {
   function phaseLabel(task) {
     if (task.status === 'completed') return '已完成 · ' + (task.step || 1) + ' 步' + (task.touchedFiles?.length ? (' · ' + task.touchedFiles.length + ' 文件') : '');
     if (task.status === 'stopped') return '已手动停止 · 第 ' + (task.step || 0) + ' 步';
+    if (task.timedOut || task.phase === 'timeout') return '已达时长上限 · 已完成 ' + (task.step || 0) + ' 步' + (task.touchedFiles?.length ? (' · ' + task.touchedFiles.length + ' 文件') : '');
     if (task.status === 'failed') return '失败 · ' + (task.error || '执行异常').slice(0, 48);
     const map = { starting: '正在启动', thinking: '深度思考中', tool: '正在调用工具', responding: '正在汇总结果' };
     return 'Step ' + (task.step || 1) + ' · ' + (map[task.phase] || '执行中');
@@ -2048,6 +2053,7 @@ export function renderHtml({ mcpApp = false } = {}) {
         expandedId === t.id ? (t.timeline?.[t.timeline.length - 1]?.text || '') : '',
         expandedId === t.id ? (t.finalText?.length || 0) : 0,
         Boolean(t.escalated),
+        Boolean(t.timedOut),
         Array.isArray(t.guardrailWarnings) ? t.guardrailWarnings.length : 0,
         t.error || ''
       ])
@@ -2123,10 +2129,11 @@ export function renderHtml({ mcpApp = false } = {}) {
 
       return '<article class="task-card ' + esc(t.status) + '" data-id="' + esc(t.id) + '">'
         + '<div class="task-row" data-toggle="' + esc(t.id) + '">'
-        + '<div class="status-ic">' + statusIcon(t.status) + '</div>'
+        + '<div class="status-ic">' + statusIcon(t.status, t.timedOut) + '</div>'
         + '<div class="task-main">'
         + '<div class="task-title-line"><span class="task-role" title="' + esc(t.promptPreview || t.role) + '">' + esc(t.role) + '</span>'
         + '<span class="eng-pill" style="color:' + col + '">' + esc((t.engine || '').toUpperCase()) + '</span>'
+        + (t.timedOut ? '<span class="esc-pill" title="已达单次执行时长上限（并非报错崩溃），可点击右侧「↻ 续聊」或由主脑接手收尾">⏱️ 时长到限</span>' : '')
         + (t.escalated ? '<span class="esc-pill" title="本地模型遇到硬骨头，已请求交回主脑亲自处理">🙋 交回主脑</span>' : '')
         + (Array.isArray(t.guardrailWarnings) && t.guardrailWarnings.length ? '<span class="esc-pill" title="' + esc(t.guardrailWarnings.join('；')) + '">⚠️ 护栏提醒</span>' : '')
         + '</div>'

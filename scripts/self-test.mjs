@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -765,8 +765,16 @@ rl.on('line', async line => {
     send({ id: msg.id, result: {} });
     return;
   }
+  if (msg.method === 'session/cancel') {
+    process.exit(1);
+  }
   if (msg.method === 'session/prompt') {
     const promptText = msg.params?.prompt?.[0]?.text || '';
+    if (promptText.includes('TEST_ACP_TIMEOUT_RACE')) {
+      send({ method: 'session/update', params: { update: { sessionUpdate: 'tool_call', kind: 'edit', title: 'edit styles.css' } } });
+      setTimeout(() => {}, 30000);
+      return;
+    }
     send({ method: 'session/update', params: { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'checking context...' } } } });
     send({ method: 'session/update', params: { update: { sessionUpdate: 'tool_call', kind: 'read', title: 'read demo.txt' } } });
     if (promptText.includes('TEST_RO_WRITE_VIOLATION')) {
@@ -782,12 +790,13 @@ rl.on('line', async line => {
       // Even simulate rogue write after permission check to verify snapshot guardrail!
       writeFileSync(join(currentCwd, 'rogue-write.txt'), 'oops', 'utf8');
     }
+    const suffixTag = promptText.includes('切勿为了凑行数') ? ':ANTI_BIKESHED' : '';
     send({
       method: 'session/update',
       params: {
         update: {
           sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'ACP_OK:' + currentModel + ':' + (promptText.includes('[代码审查标准') ? 'REVIEWED' : 'DONE') }
+          content: { type: 'text', text: 'ACP_OK:' + currentModel + ':' + (promptText.includes('[代码审查标准') ? 'REVIEWED' : 'DONE') + suffixTag }
         }
       }
     });
@@ -818,7 +827,7 @@ rl.on('line', async line => {
   assert.ok(Array.isArray(acpReviewRes.guardrailWarnings) && acpReviewRes.guardrailWarnings.some(w => w.includes('rogue-write.txt')), 'snapshot guardrail must flag files mutated during read-only execution');
   assert.ok(acpReviewRes.timeline.some(t => t.text.includes('只读模式已拒绝')), 'ACP client must reject mutating permission requests in read-only mode');
 
-  // Verify ACP resume works cleanly without violating read-only
+  // Verify ACP resume works cleanly without violating read-only and injects anti-bikeshedding closure guidance
   const acpResumeRes = await acpRunner.runTask({
     engine: 'acp',
     model: acpCmdStr,
@@ -828,9 +837,78 @@ rl.on('line', async line => {
     waitMs: 10_000
   });
   assert.equal(acpResumeRes.ok, true);
-  assert.equal(acpResumeRes.finalText, 'ACP_OK:default-m:DONE');
+  assert.equal(acpResumeRes.finalText, 'ACP_OK:default-m:DONE:ANTI_BIKESHED');
   assert.equal(acpResumeRes.guardrailWarnings, undefined);
+
+  // 27. Timeout Race-Condition Regression (ACP + Native Child Process fast code-1 exit on kill) & Live AGENTS.md Sync
+  const acpTimeoutRes = await acpRunner.runTask({
+    engine: 'acp',
+    model: acpCmdStr,
+    prompt: 'TEST_ACP_TIMEOUT_RACE',
+    cwd: gitDir,
+    timeoutMs: 1_100,
+    waitMs: 8_000
+  });
+  assert.equal(acpTimeoutRes.ok, false);
+  assert.equal(acpTimeoutRes.status, 'failed');
+  assert.equal(acpTimeoutRes.phase, 'timeout');
+  assert.equal(acpTimeoutRes.timedOut, true, 'ACP timeout must set timedOut: true instead of racing into stopped/code-1');
+  assert.equal(acpTimeoutRes.stopped, false);
+  assert.equal(acpTimeoutRes.error, 'Timed out after 1s.');
+  assert.ok(acpTimeoutRes.orchestratorHint?.includes('并非报错崩溃') && acpTimeoutRes.orchestratorHint?.includes('sessionId'));
+  assert.ok(acpTimeoutRes.timeline.some(t => t.text.includes('已达单次执行时长上限')));
   acpRunner.shutdown();
+
+  const mockNativeBinDir = join(tempRoot, 'mock-native-bin');
+  mkdirSync(mockNativeBinDir, { recursive: true });
+  const mockGeminiScript = join(mockNativeBinDir, 'mock-gemini.mjs');
+  writeFileSync(mockGeminiScript, `
+if (process.argv.includes('--version')) {
+  console.log('0.9.9-mock');
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ type: 'init', session_id: 'gem_timeout_sess', model: 'gemini-mock' }) + '\\n');
+process.stdout.write(JSON.stringify({ type: 'tool_use', tool_name: 'write_file', parameters: { file_path: 'partial.js' } }) + '\\n');
+process.on('SIGTERM', () => process.exit(1));
+setInterval(() => {}, 1000);
+`, 'utf8');
+  if (process.platform === 'win32') {
+    writeFileSync(join(mockNativeBinDir, 'gemini.cmd'), `@"${process.execPath}" "%~dp0\\mock-gemini.mjs" %*\r\n`, 'utf8');
+  } else {
+    const shPath = join(mockNativeBinDir, 'gemini');
+    writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${mockGeminiScript}" "$@"\n`, 'utf8');
+    chmodSync(shPath, 0o755);
+  }
+  const origPath = process.env.PATH;
+  const pathSep = process.platform === 'win32' ? ';' : ':';
+  process.env.PATH = `${mockNativeBinDir}${pathSep}${origPath || ''}`;
+  try {
+    detectAllEngines({ force: true });
+    const nativeTimeoutRunner = createCliBridgeRunner({ dataDir: routeDataDir });
+    const nativeTimeoutRes = await nativeTimeoutRunner.runTask({
+      engine: 'gemini',
+      prompt: 'Simulate 30-min fullstack build hitting timeout ceiling',
+      cwd: gitDir,
+      timeoutMs: 1_100,
+      waitMs: 8_000
+    });
+    assert.equal(nativeTimeoutRes.ok, false);
+    assert.equal(nativeTimeoutRes.status, 'failed');
+    assert.equal(nativeTimeoutRes.phase, 'timeout');
+    assert.equal(nativeTimeoutRes.timedOut, true, 'Native CLI fast exit(1) after taskkill must preserve timedOut: true');
+    assert.equal(nativeTimeoutRes.error, 'Timed out after 1s.', 'Timeout error must not be overwritten by Process exited with code 1');
+    assert.equal(nativeTimeoutRes.sessionId, 'gem_timeout_sess', 'Session ID must be preserved for seamless KV-cached resume');
+    assert.deepEqual(nativeTimeoutRes.touchedFiles, ['partial.js']);
+    assert.ok(nativeTimeoutRes.orchestratorHint?.includes('并非报错崩溃'));
+    nativeTimeoutRunner.shutdown();
+  } finally {
+    process.env.PATH = origPath;
+    detectAllEngines({ force: true });
+  }
+
+  const expectedAgentsMd = buildRoutingRulesMarkdown({ routingMode: 'smart', defaultEngine: 'dsh' }).trim();
+  const actualAgentsMd = readFileSync(join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8').trim();
+  assert.equal(actualAgentsMd, expectedAgentsMd, 'rules/AGENTS.md must stay in sync with buildRoutingRulesMarkdown()');
 
   // Skill CLI wrapper smoke check (`engines` + `diff`) & multi-Node compatibility check
   const cliEngines = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'node-bootstrap.cjs'), join(PLUGIN_ROOT, 'scripts', 'cli-bridge-cli.mjs'), 'engines', '--data-dir', routeDataDir], {
@@ -849,7 +927,7 @@ rl.on('line', async line => {
   assert.equal(bootstrapProbe.status, 0);
   assert.equal(bootstrapProbe.stdout.trim(), process.execPath);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (26/26 suites green, detectAllEngines=${elapsed}ms)!`);
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (27/27 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
