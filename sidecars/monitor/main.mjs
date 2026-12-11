@@ -7,12 +7,18 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findNodeExecutable, killProcessTree, syncDshHeadlessConfig } from '../../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../../lib/runner.mjs';
-import { clearFinishedTasks, consumeDashboardTicket, isProcessAlive, readSettings, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
+import { clearFinishedTasks, consumeDashboardTicket, isProcessAlive, readPluginVersion, readSettings, readState, resetUsageStats, resolveDataDir, writeSettings } from '../../lib/store.mjs';
 
 process.stdout?.on?.('error', () => {});
 process.stderr?.on?.('error', () => {});
 
-const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const MONITOR_FILE = fileURLToPath(import.meta.url);
+const PLUGIN_ROOT = resolve(dirname(MONITOR_FILE), '..', '..');
+const MONITOR_VERSION = readPluginVersion(PLUGIN_ROOT);
+let MONITOR_SCRIPT_MTIME_MS = 0;
+try {
+  MONITOR_SCRIPT_MTIME_MS = Math.round(statSync(MONITOR_FILE).mtimeMs);
+} catch {}
 const WEB_LAUNCHER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs');
 const MCP_APP_BRIDGE_FILE = join(PLUGIN_ROOT, 'lib', 'mcp-app-bridge.min.js');
 let cachedMcpAppBridgeJs = '';
@@ -3262,8 +3268,21 @@ export function startMonitorServer({
     }
 
     if (req.method === 'GET' && url.pathname === '/healthz') {
+      let activeTasks = 0;
+      try {
+        const st = readState(dataDir);
+        activeTasks = Array.isArray(st?.tasks)
+          ? st.tasks.filter(t => t && (t.status === 'running' || t.status === 'retrying')).length
+          : 0;
+      } catch {}
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: true, ticketAuth: true }));
+      res.end(JSON.stringify({
+        ok: true,
+        ticketAuth: true,
+        version: MONITOR_VERSION,
+        scriptMtimeMs: MONITOR_SCRIPT_MTIME_MS,
+        activeTasks
+      }));
       return;
     }
 

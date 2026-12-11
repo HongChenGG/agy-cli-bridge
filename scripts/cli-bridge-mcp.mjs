@@ -1,18 +1,22 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findNodeExecutable, inspectWorkspaceDiff, killProcessTree, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
 import { createCliBridgeRunner } from '../lib/runner.mjs';
-import { clearFinishedTasks, isProcessAlive, issueDashboardTicket, resolveDataDir, writeSettings } from '../lib/store.mjs';
+import { clearFinishedTasks, isProcessAlive, issueDashboardTicket, readPluginVersion, readState, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const MONITOR_SCRIPT = join(PLUGIN_ROOT, 'sidecars', 'monitor', 'main.mjs');
 const WEB_LAUNCHER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'web-mcp-launcher.mjs');
+let CURRENT_MONITOR_MTIME_MS = 0;
+try {
+  CURRENT_MONITOR_MTIME_MS = Math.round(statSync(MONITOR_SCRIPT).mtimeMs);
+} catch {}
 
 function probeHostPort(host, port, timeoutMs) {
   return new Promise(resolveProbe => {
@@ -167,27 +171,49 @@ async function spawnDetachedDaemon(nodeBin, scriptArgs, { cwd = PLUGIN_ROOT, dat
   return Boolean(child.pid);
 }
 
-function probeMonitorTicketSupport(port, timeoutMs = 450) {
-  return new Promise(resolveOk => {
+export function probeMonitorHealth(port, timeoutMs = 450) {
+  return new Promise(resolveHealth => {
     const req = http.get({ host: '127.0.0.1', port, path: '/healthz', timeout: timeoutMs }, res => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', d => { if (body.length < 2048) body += d; });
       res.on('end', () => {
         if (res.statusCode !== 200) {
-          resolveOk(false);
+          resolveHealth({ ok: false, ticketAuth: false, version: '', scriptMtimeMs: 0, activeTasks: 0 });
           return;
         }
         try {
-          resolveOk(Boolean(JSON.parse(body)?.ticketAuth));
+          const parsed = JSON.parse(body);
+          resolveHealth({
+            ok: Boolean(parsed?.ok),
+            ticketAuth: Boolean(parsed?.ticketAuth),
+            version: typeof parsed?.version === 'string' ? parsed.version.trim() : '',
+            scriptMtimeMs: Number(parsed?.scriptMtimeMs || 0) || 0,
+            activeTasks: Number(parsed?.activeTasks || 0) || 0
+          });
         } catch {
-          resolveOk(false);
+          resolveHealth({ ok: false, ticketAuth: false, version: '', scriptMtimeMs: 0, activeTasks: 0 });
         }
       });
     });
-    req.on('timeout', () => { try { req.destroy(); } catch {} resolveOk(false); });
-    req.on('error', () => resolveOk(false));
+    req.on('timeout', () => {
+      try { req.destroy(); } catch {}
+      resolveHealth({ ok: false, ticketAuth: false, version: '', scriptMtimeMs: 0, activeTasks: 0 });
+    });
+    req.on('error', () => resolveHealth({ ok: false, ticketAuth: false, version: '', scriptMtimeMs: 0, activeTasks: 0 }));
   });
+}
+
+export function isMonitorHealthCurrent(
+  health,
+  { expectedVersion = readPluginVersion(PLUGIN_ROOT), expectedMtimeMs = CURRENT_MONITOR_MTIME_MS } = {}
+) {
+  if (!health?.ok || !health?.ticketAuth) return false;
+  if (expectedVersion && health.version !== expectedVersion) return false;
+  if (expectedMtimeMs > 0 && health.scriptMtimeMs > 0 && Math.abs(health.scriptMtimeMs - expectedMtimeMs) > 1000) {
+    return false;
+  }
+  return true;
 }
 
 export async function ensureStandaloneDashboardUrl(
@@ -198,40 +224,65 @@ export async function ensureStandaloneDashboardUrl(
   const proxyPort = Number(process.env.AGY_WEB_MCP_PORT || 3006) || 3006;
   let alive = await probeLocalPort(port);
   let proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
-  if (alive && (autoSpawn || openBrowser) && !(await probeMonitorTicketSupport(port))) {
-    // Auto-recycle stale pre-v1.6.0 owned monitor daemon after plugin hot-upgrade so ?ticket= always works
-    try {
-      const candidatePids = new Set();
-      for (const stateName of ['web-bridge.json', 'standalone-monitor.json']) {
-        const sf = join(dataDir, stateName);
-        if (!existsSync(sf)) continue;
+  if (alive && (autoSpawn || openBrowser)) {
+    const health = await probeMonitorHealth(port);
+    if (!isMonitorHealthCurrent(health)) {
+      const forcePreTicketRecycle = !health.ticketAuth;
+      let hasActiveTasks = health.activeTasks > 0;
+      if (!hasActiveTasks) {
         try {
-          const prev = JSON.parse(readFileSync(sf, 'utf8'));
-          for (const p of [Number(prev?.pid), Number(prev?.proxyPid), Number(prev?.launcherPid)]) {
-            if (p > 0 && p !== process.pid && isProcessAlive(p)) candidatePids.add(p);
+          const st = readState(dataDir);
+          hasActiveTasks = Array.isArray(st?.tasks)
+            && st.tasks.some(t => t && (t.status === 'running' || t.status === 'retrying'));
+        } catch {}
+      }
+      let webProxyActive = false;
+      if (!forcePreTicketRecycle) {
+        try {
+          const wbFile = join(dataDir, 'web-bridge.json');
+          if (existsSync(wbFile)) {
+            const wb = JSON.parse(readFileSync(wbFile, 'utf8'));
+            const pxPid = Number(wb?.proxyPid || wb?.pid || 0);
+            if (pxPid > 0 && isProcessAlive(pxPid)) webProxyActive = true;
           }
         } catch {}
       }
-      if (candidatePids.size === 0 && process.platform === 'win32') {
-        const ps = spawnSync('powershell.exe', [
-          '-NoProfile', '-NonInteractive', '-Command',
-          `$c = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue; if ($p -and $p.CommandLine -match 'agy-cli-bridge') { $p.ProcessId } }`
-        ], { encoding: 'utf8', timeout: 3500, windowsHide: true });
-        const foundPid = Number(String(ps.stdout || '').trim());
-        if (foundPid > 0 && foundPid !== process.pid) candidatePids.add(foundPid);
-      }
-      if (candidatePids.size > 0) {
-        for (const p of candidatePids) killProcessTree(p);
-        for (let i = 0; i < 18; i++) {
-          await new Promise(r => setTimeout(r, 100));
-          if (!(await probeLocalPort(port))) {
-            alive = false;
-            proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
-            break;
+      // Auto-recycle stale monitor daemon on upgrade (safely skipped while workers or Web MCP SSE proxy are active)
+      if (forcePreTicketRecycle || (!hasActiveTasks && !webProxyActive)) {
+        try {
+          const candidatePids = new Set();
+          for (const stateName of ['web-bridge.json', 'standalone-monitor.json']) {
+            const sf = join(dataDir, stateName);
+            if (!existsSync(sf)) continue;
+            try {
+              const prev = JSON.parse(readFileSync(sf, 'utf8'));
+              for (const p of [Number(prev?.pid), Number(prev?.proxyPid), Number(prev?.launcherPid)]) {
+                if (p > 0 && p !== process.pid && isProcessAlive(p)) candidatePids.add(p);
+              }
+            } catch {}
           }
-        }
+          if (candidatePids.size === 0 && process.platform === 'win32') {
+            const ps = spawnSync('powershell.exe', [
+              '-NoProfile', '-NonInteractive', '-Command',
+              `$c = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue; if ($p -and $p.CommandLine -match 'agy-cli-bridge') { $p.ProcessId } }`
+            ], { encoding: 'utf8', timeout: 3500, windowsHide: true });
+            const foundPid = Number(String(ps.stdout || '').trim());
+            if (foundPid > 0 && foundPid !== process.pid) candidatePids.add(foundPid);
+          }
+          if (candidatePids.size > 0) {
+            for (const p of candidatePids) killProcessTree(p);
+            for (let i = 0; i < 18; i++) {
+              await new Promise(r => setTimeout(r, 100));
+              if (!(await probeLocalPort(port))) {
+                alive = false;
+                proxyAlive = startWebMcp ? await probeLocalPort(proxyPort) : true;
+                break;
+              }
+            }
+          }
+        } catch {}
       }
-    } catch {}
+    }
   }
   if ((autoSpawn || openBrowser) && (!alive || (startWebMcp && !proxyAlive))) {
     try {
@@ -266,17 +317,9 @@ export async function ensureStandaloneDashboardUrl(
   return { alive, url: baseUrl, ticketUrl, opened: false };
 }
 
-function readPluginVersion() {
-  try {
-    const pkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'plugin.json'), 'utf8'));
-    if (typeof pkg?.version === 'string' && pkg.version.trim()) return pkg.version.trim();
-  } catch {}
-  return '1.0.0';
-}
-
 export const SERVER_INFO = {
   name: 'agy-cli-bridge_bridge',
-  version: readPluginVersion()
+  version: readPluginVersion(PLUGIN_ROOT)
 };
 
 export const APP_RESOURCE_URI = 'ui://codepilot/app.html';
@@ -409,7 +452,7 @@ export const TOOLS = [
         },
         waitMs: {
           type: 'integer',
-          description: 'Per-call wait time in milliseconds (default 120000, max 300000). Use 0 for immediate async launch or status check.'
+          description: 'Per-call wait time in milliseconds (default 240000 in IDE stdio MCP / 20000 in Web MCP mode, max 300000). Use 0 for immediate async launch or status check.'
         },
         async: {
           type: 'boolean',

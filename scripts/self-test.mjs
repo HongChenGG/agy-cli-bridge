@@ -44,6 +44,7 @@ import {
   getTask,
   getUsageStats,
   issueDashboardTicket,
+  readPluginVersion,
   readSettings,
   readState,
   reconcileStaleTasks,
@@ -54,8 +55,8 @@ import {
   writeSettings
 } from '../lib/store.mjs';
 import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
-import { createCliBridgeRunner, DEFAULT_TIMEOUT_MS, detectEscalationSignal, isRecoverableStreamDrop, MAX_TIMEOUT_MS, normalizeWorkerEnv } from '../lib/runner.mjs';
-import { createBridgeMcpServer, createStdioFrameParser } from './cli-bridge-mcp.mjs';
+import { createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectEscalationSignal, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv, WEB_DEFAULT_WAIT_MS } from '../lib/runner.mjs';
+import { createBridgeMcpServer, createStdioFrameParser, isMonitorHealthCurrent, probeMonitorHealth } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1492,7 +1493,61 @@ setInterval(() => {}, 1000);
   assert.equal(polyGitDiff.subRepos[0].name, 'child-app');
   assert.equal(polyGitDiff.subRepos[0].clean, false);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (33/33 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 34. IDE default wait window (240s / 300s hint), Web SSE preservation (20s), and monitor /healthz version hot-recycle guard
+  assert.equal(DEFAULT_WAIT_MS, 240_000, 'IDE default wait window should be 240s (4 min) to cut polling overhead');
+  assert.equal(WEB_DEFAULT_WAIT_MS, 20_000, 'Web MCP default wait must stay at 20s below SSE timeout');
+  assert.equal(MAX_WAIT_MS, 300_000, 'Max per-call wait ceiling should be 300s (5 min)');
+  assert.ok(buildRoutingRulesMarkdown(readSettings(dataDir)).includes('waitMs: 300000'), 'IDE routing rules must advise waitMs: 300000 for stillRunning');
+
+  const waitHintDataDir = join(tempRoot, 'wait-hint-data');
+  mkdirSync(waitHintDataDir, { recursive: true });
+  const runningSampleId = 'dsh_wait_hint_01';
+  upsertTask({
+    id: runningSampleId,
+    engine: 'dsh',
+    status: 'running',
+    phase: 'thinking',
+    step: 3,
+    cwd: gitDir,
+    ownerPid: process.pid,
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    timeoutMs: 3_600_000
+  }, waitHintDataDir);
+  const waitHintRunner = createCliBridgeRunner({ dataDir: waitHintDataDir });
+  const prevWebEnv = process.env.AGY_WEB_MCP_MODE;
+  try {
+    delete process.env.AGY_WEB_MCP_MODE;
+    const ideWaitRes = await waitHintRunner.waitForTask(runningSampleId, 50);
+    assert.equal(ideWaitRes.stillRunning, true);
+    assert.ok(ideWaitRes.message?.includes('waitMs: 300000'), 'IDE stillRunning hint should pass waitMs: 300000');
+
+    process.env.AGY_WEB_MCP_MODE = '1';
+    const webWaitRes = await waitHintRunner.waitForTask(runningSampleId, 0);
+    assert.equal(webWaitRes.stillRunning, true);
+    assert.equal(webWaitRes.message?.includes('waitMs:'), false, 'Web MCP mode stillRunning hint must NOT force waitMs: 300000');
+  } finally {
+    if (prevWebEnv === undefined) delete process.env.AGY_WEB_MCP_MODE;
+    else process.env.AGY_WEB_MCP_MODE = prevWebEnv;
+    waitHintRunner.shutdown();
+  }
+
+  const healthMonitor = await startMonitorServer({ port: 0, dataDir: waitHintDataDir, standaloneMode: false });
+  try {
+    const curHealth = await probeMonitorHealth(healthMonitor.port);
+    assert.equal(curHealth.ok, true);
+    assert.equal(curHealth.ticketAuth, true);
+    assert.equal(curHealth.version, readPluginVersion(PLUGIN_ROOT));
+    assert.ok(curHealth.scriptMtimeMs > 0);
+    assert.equal(curHealth.activeTasks, 1, '/healthz must count active running task safely');
+    assert.equal(isMonitorHealthCurrent(curHealth), true);
+    assert.equal(isMonitorHealthCurrent({ ...curHealth, version: '1.6.1' }), false, 'Old monitor version must trigger hot-recycle check');
+    assert.equal(isMonitorHealthCurrent({ ...curHealth, scriptMtimeMs: curHealth.scriptMtimeMs - 5000 }), false, 'Stale monitor script mtime must trigger hot-recycle check');
+  } finally {
+    await healthMonitor.close();
+  }
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (34/34 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

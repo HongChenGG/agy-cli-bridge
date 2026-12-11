@@ -127,6 +127,45 @@ foreach ($cli in @("dsh", "pi", "codex", "claude", "opencode", "gemini", "kimi",
 $syncOut = & node $bootstrapDst $cliDst install-sync
 Write-Host "`n[DSH 配置检查] $syncOut" -ForegroundColor Yellow
 
+# 5. 若独立控制台 (:3890) 正在运行旧版本且无活跃任务/网页桥，自动热切换到新版
+try {
+  $prevInstallDir = $env:AGY_INSTALL_TARGET_DIR
+  $prevConEnc = [Console]::OutputEncoding
+  $prevOutEnc = $OutputEncoding
+  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+  $OutputEncoding = [Console]::OutputEncoding
+  $env:AGY_INSTALL_TARGET_DIR = $targetDir
+  $recycleJs = @'
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const root = process.env.AGY_INSTALL_TARGET_DIR;
+const { resolveDataDir } = await import(pathToFileURL(join(root, 'lib', 'store.mjs')).href);
+const { ensureStandaloneDashboardUrl, isMonitorHealthCurrent, probeMonitorHealth } = await import(pathToFileURL(join(root, 'scripts', 'cli-bridge-mcp.mjs')).href);
+const port = Number(process.env.AGY_CLI_BRIDGE_PORT || 3890) || 3890;
+const h = await probeMonitorHealth(port);
+if (!h.ok) process.exit(0);
+if (isMonitorHealthCurrent(h)) {
+  console.log('[独立控制台] http://127.0.0.1:' + port + '/ 已是最新 v' + h.version);
+  process.exit(0);
+}
+await ensureStandaloneDashboardUrl(resolveDataDir(), { autoSpawn: true, startWebMcp: false, openBrowser: false, issueTicket: false });
+const after = await probeMonitorHealth(port);
+if (isMonitorHealthCurrent(after)) {
+  console.log('[独立控制台] 已热重启至最新 v' + after.version + ' -> http://127.0.0.1:' + port + '/');
+} else {
+  console.log('[独立控制台] 检测到活动任务或网页桥代理仍在运行，暂跳过重启；空闲后重开面板将自动升级');
+}
+'@
+  $recycleOut = $recycleJs | & $modernNode --input-type=module - 2>$null
+  if ($recycleOut) {
+    Write-Host ($recycleOut -join "`n") -ForegroundColor Cyan
+  }
+} catch {} finally {
+  $env:AGY_INSTALL_TARGET_DIR = $prevInstallDir
+  if ($prevConEnc) { [Console]::OutputEncoding = $prevConEnc }
+  if ($prevOutEnc) { $OutputEncoding = $prevOutEnc }
+}
+
 Write-Host "`n安装完成！" -ForegroundColor Green
 Write-Host "1. 重启 Antigravity（或在设置 -> 插件 中确认启用 '驭码 CodePilot'）。"
 if ($nodeVer -match '^v?(\d+)\.' -and [int]$Matches[1] -lt 20) {
