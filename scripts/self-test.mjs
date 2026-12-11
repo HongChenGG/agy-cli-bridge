@@ -26,6 +26,7 @@ import {
   findDshDesktopInstallation,
   findNodeExecutable,
   inspectDshConfig,
+  inspectDirectSubRepos,
   inspectWorkspaceDiff,
   parseDshModelOverride,
   parseDshModelsCatalog,
@@ -43,6 +44,7 @@ import {
   getStatePaths,
   getTask,
   getUsageStats,
+  isStoreLockInfoStale,
   issueDashboardTicket,
   readPluginVersion,
   readSettings,
@@ -52,6 +54,7 @@ import {
   resetUsageStats,
   syncRoutingRuleFile,
   upsertTask,
+  withStoreLock,
   writeSettings
 } from '../lib/store.mjs';
 import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
@@ -1557,7 +1560,61 @@ setInterval(() => {}, 1000);
     await healthMonitor.close();
   }
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (34/34 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 35. Stale store-lock live-PID safety & inspectDirectSubRepos total time budget guard
+  const deadProbeChild = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
+  const deadSamplePid = Number(deadProbeChild.pid) || 9999999;
+  const lockNow = Date.now();
+  assert.equal(
+    isStoreLockInfoStale({ pid: process.pid, ts: lockNow - 60_000 }, lockNow),
+    false,
+    'Live holder PID must NEVER be considered stale solely due to elapsed timestamp'
+  );
+  assert.equal(
+    isStoreLockInfoStale({ pid: deadSamplePid, ts: lockNow }, lockNow),
+    true,
+    'Dead holder PID must be marked stale immediately'
+  );
+  assert.equal(
+    isStoreLockInfoStale({ pid: 0, ts: lockNow - 20_000 }, lockNow),
+    true,
+    'Lock without valid PID must become stale after 15s grace window'
+  );
+  assert.equal(
+    isStoreLockInfoStale({ pid: 0, ts: lockNow - 1_000 }, lockNow),
+    false,
+    'Lock without valid PID must preserve 15s grace window'
+  );
+  assert.equal(
+    isStoreLockInfoStale({ pid: 0, ts: 0 }, lockNow),
+    true,
+    'Corrupt zeroed lock payload must be marked stale immediately'
+  );
+  const staleLockDataDir = join(tempRoot, 'stale-lock-reclaim-dir');
+  mkdirSync(staleLockDataDir, { recursive: true });
+  writeFileSync(join(staleLockDataDir, '.store.lock'), JSON.stringify({ pid: deadSamplePid, ts: Date.now() }), 'utf8');
+  assert.equal(withStoreLock(staleLockDataDir, () => 'reclaimed'), 'reclaimed', 'Dead-PID lock file should be reclaimed immediately');
+
+  const subBudgetParent = join(tempRoot, 'subrepo-budget-parent');
+  for (const name of ['repo-a', 'repo-b', 'repo-c']) {
+    mkdirSync(join(subBudgetParent, name, '.git'), { recursive: true });
+  }
+  let fakeGitCalls = 0;
+  const slowWaitBuf = new Int32Array(new SharedArrayBuffer(4));
+  const slowGitRunner = () => {
+    fakeGitCalls += 1;
+    try { Atomics.wait(slowWaitBuf, 0, 0, 15); } catch {}
+    return { ok: true, timedOut: false, maxBufferExceeded: false, stdout: 'main\n', stderr: '' };
+  };
+  const budgeted = inspectDirectSubRepos(subBudgetParent, { maxSubRepos: 12, totalBudgetMs: 20, gitRunner: slowGitRunner });
+  assert.equal(budgeted.truncated, true, 'inspectDirectSubRepos must stop and mark truncated when totalBudgetMs expires');
+  assert.ok(budgeted.subRepos.length < 3 && fakeGitCalls < 6, 'Budget cutoff must prevent scanning all remaining slow subRepos');
+  const exactTwoDir = join(tempRoot, 'subrepo-exact-two');
+  for (const name of ['r1', 'r2']) mkdirSync(join(exactTwoDir, name, '.git'), { recursive: true });
+  const fastGitRunner = () => ({ ok: true, timedOut: false, maxBufferExceeded: false, stdout: '', stderr: '' });
+  assert.equal(inspectDirectSubRepos(exactTwoDir, { maxSubRepos: 2, totalBudgetMs: 1000, gitRunner: fastGitRunner }).truncated, false);
+  assert.equal(inspectDirectSubRepos(subBudgetParent, { maxSubRepos: 2, totalBudgetMs: 1000, gitRunner: fastGitRunner }).truncated, true);
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (35/35 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
