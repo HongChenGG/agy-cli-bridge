@@ -409,7 +409,7 @@ export const TOOLS = [
         },
         waitMs: {
           type: 'integer',
-          description: 'Per-call wait time in milliseconds (default 120000, max 150000). Use 0 for immediate async launch or status check.'
+          description: 'Per-call wait time in milliseconds (default 120000, max 300000). Use 0 for immediate async launch or status check.'
         },
         async: {
           type: 'boolean',
@@ -417,7 +417,7 @@ export const TOOLS = [
         },
         timeoutMs: {
           type: 'integer',
-          description: 'Total background worker execution ceiling in milliseconds (default 1800000 = 30 min, max 3600000).'
+          description: 'Total background worker execution ceiling in milliseconds (default follows settings.defaultTimeoutMs, initially 3600000 = 60 min; max 14400000 = 4 hours).'
         },
         parentConversationId: {
           type: 'string',
@@ -493,6 +493,10 @@ export const TOOLS = [
           enum: ['', 'off', 'low', 'medium', 'high', 'xhigh'],
           description: 'Optional: default reasoning effort for DSH ("" follows profile config).'
         },
+        defaultTimeoutMs: {
+          type: 'integer',
+          description: 'Optional: default worker execution timeout ceiling in ms (default 3600000 = 60 min; max 14400000 = 4 hours).'
+        },
         clearHistory: {
           type: 'boolean',
           description: 'Optional: clear finished task history from the monitor panel.'
@@ -507,7 +511,7 @@ export const TOOLS = [
   },
   {
     name: 'cli_workspace_diff',
-    description: 'Fast read-only Git review tool returning branch, git status --short, diff --stat, and unified git diff for reviewing CLI worker changes (ideal for Web AI / main-model final diff acceptance without extra LLM turns).',
+    description: 'Fast read-only Git review tool returning branch, git status --short, diff --stat, unified git diff, and direct child subRepos status for reviewing CLI worker changes (ideal for Web AI / main-model final diff acceptance without extra LLM turns).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -662,7 +666,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
     if (name === 'cli_sync_dsh_config') {
       const out = { ok: true };
       const settingsPatch = {};
-      for (const k of ['defaultEngine', 'routingMode', 'autoEscalate', 'fastEngine', 'fastModel', 'heavyEngine', 'heavyModel', 'engineModels', 'dshReasoningEffort']) {
+      for (const k of ['defaultEngine', 'defaultTimeoutMs', 'routingMode', 'autoEscalate', 'fastEngine', 'fastModel', 'heavyEngine', 'heavyModel', 'engineModels', 'dshReasoningEffort']) {
         if (args[k] !== undefined) settingsPatch[k] = args[k];
       }
       const hasSettingsPatch = Object.keys(settingsPatch).length > 0;

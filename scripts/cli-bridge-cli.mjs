@@ -53,7 +53,7 @@ async function main() {
       '',
       'Commands:',
       '  engines                     List detected CLI engines, active routing & today/allTime stats',
-      '  run --cwd <dir> --prompt <text> [--engine <id>] [--preset <review>] [--model <m>] [--session <id>] [--permission <mode>]',
+      '  run --cwd <dir> --prompt <text> [--engine <id>] [--preset <review>] [--model <m>] [--session <id>] [--permission <mode>] [--timeout <ms> | --timeout-min <min>]',
       '  review --cwd <dir> [--engine <id>] [--model <m>] [--prompt <focus>]',
       '  diff --cwd <dir> [--file <rel>] [--max-chars <n>]',
       '  stop --task <taskId>',
@@ -114,6 +114,7 @@ async function main() {
 
     if (cmd === 'run' || cmd === 'review') {
       const prompt = opts.prompt || positionals.join(' ');
+      const rawTimeoutMs = opts.timeout ? Number(opts.timeout) : (opts['timeout-min'] ? Number(opts['timeout-min']) * 60_000 : undefined);
       const res = await runUntilSettled(runner, {
         engine: opts.engine || '',
         tier: opts.tier || '',
@@ -124,7 +125,8 @@ async function main() {
         permission: opts.permission || '',
         model: opts.model || '',
         reasoningEffort: opts.effort || '',
-        sessionId: opts.session || opts['session-id'] || ''
+        sessionId: opts.session || opts['session-id'] || '',
+        ...(Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0 ? { timeoutMs: rawTimeoutMs } : {})
       });
       process.stdout.write(JSON.stringify(res, null, 2) + '\n');
       if (!res.ok) process.exitCode = 1;

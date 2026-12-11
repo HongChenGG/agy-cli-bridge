@@ -54,7 +54,7 @@ import {
   writeSettings
 } from '../lib/store.mjs';
 import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
-import { createCliBridgeRunner, detectEscalationSignal, isRecoverableStreamDrop, normalizeWorkerEnv } from '../lib/runner.mjs';
+import { createCliBridgeRunner, DEFAULT_TIMEOUT_MS, detectEscalationSignal, isRecoverableStreamDrop, MAX_TIMEOUT_MS, normalizeWorkerEnv } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
@@ -1426,7 +1426,73 @@ setInterval(() => {}, 1000);
     assert.equal(electronLaunch.extraEnv?.ELECTRON_RUN_AS_NODE, '1');
   }
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (32/32 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 33. DSH touchedFiles read isolation + Windows drive dedup, configurable >1h timeout & subRepos diff
+  const dshTouchedTask = { step: 0, phase: 'starting', usage: {}, timeline: [], touchedFiles: [], finalText: '' };
+  applyEngineJsonEvent('dsh', { type: 'tool_call', tool: 'read', input: { file_path: 'src/ReadOnly.java' } }, dshTouchedTask);
+  applyEngineJsonEvent('dsh', {
+    type: 'tool_result',
+    status: 'completed',
+    result: '<path>D:\\Sy\\gc2026\\mes-server\\ReadOnly.java</path>\n<type>file</type>\n<content>// Modified & Updated by author</content>'
+  }, dshTouchedTask);
+  assert.deepEqual(dshTouchedTask.touchedFiles, [], 'DSH read tool_result containing Modified/Updated must NOT pollute touchedFiles');
+
+  applyEngineJsonEvent('dsh', { type: 'tool_call', tool: 'write', input: { path: process.platform === 'win32' ? 'd:\\Sy\\tmp\\Demo.js' : '/tmp/Demo.js' } }, dshTouchedTask);
+  applyEngineJsonEvent('dsh', {
+    type: 'tool_result',
+    status: 'completed',
+    result: process.platform === 'win32' ? '<path>D:\\Sy\\tmp\\Demo.js</path>\nWrote file cleanly.' : '<path>/tmp/Demo.js</path>\nWrote file cleanly.'
+  }, dshTouchedTask);
+  assert.equal(dshTouchedTask.touchedFiles.length, 1, 'Repeated/case-variant paths on touchedFiles must deduplicate to 1 entry');
+
+  assert.equal(DEFAULT_TIMEOUT_MS, 3_600_000, 'Default worker timeout ceiling should be 60 min (1 hour)');
+  assert.equal(MAX_TIMEOUT_MS, 14_400_000, 'Hard timeout cap should support up to 4 hours');
+  assert.equal(readSettings(dataDir).defaultTimeoutMs, 3_600_000);
+  writeSettings({ defaultTimeoutMs: 7_200_000 }, dataDir);
+  assert.equal(readSettings(dataDir).defaultTimeoutMs, 7_200_000, 'Custom 2h defaultTimeoutMs must persist in settings');
+  writeSettings({ defaultTimeoutMs: 99_999_999 }, dataDir);
+  assert.equal(readSettings(dataDir).defaultTimeoutMs, 14_400_000, 'Timeout setting above MAX_TIMEOUT_MS must clamp cleanly to 4 hours');
+
+  const timeoutDataDir = join(tempRoot, 'timeout-cfg-data');
+  mkdirSync(timeoutDataDir, { recursive: true });
+  writeSettings({ defaultTimeoutMs: 7_200_000 }, timeoutDataDir);
+  const timeoutRunner = createCliBridgeRunner({ dataDir: timeoutDataDir });
+  const inheritedRes = await timeoutRunner.runTask({
+    engine: 'acp',
+    model: acpCmdStr,
+    prompt: 'Verify inherited 2h timeout and zero-diff hint',
+    cwd: gitDir,
+    waitMs: 10_000
+  });
+  assert.equal(inheritedRes.ok, true);
+  assert.equal(inheritedRes.timeoutMs, 7_200_000, 'Omitting timeoutMs must inherit configured 2h settings.defaultTimeoutMs');
+  assert.equal(inheritedRes.workspaceChangedCount, 0);
+  assert.ok(inheritedRes.orchestratorHint?.includes('无残留文件改动') && inheritedRes.orchestratorHint?.includes('小问题主脑直接改'), 'Zero-diff completed task should mention zero changes while preserving triage SOP');
+  timeoutRunner.shutdown();
+
+  // Verify inspectWorkspaceDiff detects direct child dirty subRepos (multi-repo support)
+  const polyParent = join(tempRoot, 'polyrepo-parent');
+  const childDirtyRepo = join(polyParent, 'child-app');
+  mkdirSync(childDirtyRepo, { recursive: true });
+  spawnSync('git', ['init'], { cwd: childDirtyRepo, windowsHide: true });
+  writeFileSync(join(childDirtyRepo, 'button.xml'), '<Button />', 'utf8');
+  const polyNonGitDiff = inspectWorkspaceDiff({ cwd: polyParent });
+  assert.equal(polyNonGitDiff.ok, true);
+  assert.equal(polyNonGitDiff.isGitRepo, false);
+  assert.equal(polyNonGitDiff.subRepos?.length, 1);
+  assert.equal(polyNonGitDiff.subRepos[0].name, 'child-app');
+  assert.equal(polyNonGitDiff.subRepos[0].clean, false);
+
+  spawnSync('git', ['init'], { cwd: polyParent, windowsHide: true });
+  writeFileSync(join(polyParent, '.gitignore'), 'child-app/\n', 'utf8');
+  spawnSync('git', ['add', '.gitignore'], { cwd: polyParent, windowsHide: true });
+  spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'init'], { cwd: polyParent, windowsHide: true });
+  const polyGitDiff = inspectWorkspaceDiff({ cwd: polyParent });
+  assert.equal(polyGitDiff.isGitRepo, true);
+  assert.equal(polyGitDiff.subRepos?.length, 1);
+  assert.equal(polyGitDiff.subRepos[0].name, 'child-app');
+  assert.equal(polyGitDiff.subRepos[0].clean, false);
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (33/33 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

@@ -1,7 +1,7 @@
 {
   "name": "agy-cli-bridge",
   "displayName": "驭码 CodePilot",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "智能分级 · 多引擎自选模型 · 通用 ACP · 本地满血执行：将本机编程 CLI（DSH / Pi / Codex / Claude Code / OpenCode / Gemini CLI / Universal ACP）无缝接入 Antigravity、网页版大模型与 Cursor，兼容全局 Node 10 老项目自动热切换高版本运行时，内置可搜索模型选择器、双槽难度路由、跨进程状态锁、快照审计护栏与 Token 缓存统计看板。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

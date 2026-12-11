@@ -1367,6 +1367,14 @@ export function renderHtml({ mcpApp = false } = {}) {
         <button class="mini-btn" data-rmode="delegate" title="主脑只做蓝图规划和 diff 验收，编码全程交本地默认执行官">⚡ 省额全派</button>
         <button class="mini-btn" data-rmode="manual" title="平时全部由主脑亲自写，仅点名时调用本地 CLI">✋ 仅手动</button>
         <button class="mini-btn on" id="toggle-escalate-btn" title="开启后：本地模型遇到硬骨头会主动举手 [ESCALATE_TO_MAIN] 交回主脑（如 Gemini 4 Carbon）亲自兜底解决">🙋 遇难退回</button>
+        <select class="mini-btn" id="routing-timeout-sel" style="background:rgba(8,10,16,0.9);padding:0 6px;" title="全局默认单次超时上限（默认 60 分钟，最高支持 4 小时）">
+          <option value="1800000">⏱️ 超时: 30分</option>
+          <option value="3600000">⏱️ 超时: 60分</option>
+          <option value="5400000">⏱️ 超时: 90分</option>
+          <option value="7200000">⏱️ 超时: 2小时</option>
+          <option value="10800000">⏱️ 超时: 3小时</option>
+          <option value="14400000">⏱️ 超时: 4小时</option>
+        </select>
       </div>
     </div>
     <div class="routing-desc" id="routing-desc">主脑规划攻坚 · 单一本地执行官连续缓存干活 · 干不了自动退回主脑</div>
@@ -1465,9 +1473,23 @@ export function renderHtml({ mcpApp = false } = {}) {
         <datalist id="c-model-list"></datalist>
       </div>
     </div>
-    <div class="field">
-      <label>工作目录 (cwd)</label>
-      <input id="c-cwd" placeholder="项目绝对路径" />
+    <div class="composer-row">
+      <div class="field" style="flex:2 1 0;">
+        <label>工作目录 (cwd)</label>
+        <input id="c-cwd" placeholder="项目绝对路径" />
+      </div>
+      <div class="field" style="flex:1 1 0;">
+        <label>超时上限 (可选)</label>
+        <select id="c-timeout">
+          <option value="">跟随全局默认</option>
+          <option value="1800000">30 分钟</option>
+          <option value="3600000">60 分钟（1小时）</option>
+          <option value="5400000">90 分钟</option>
+          <option value="7200000">2 小时</option>
+          <option value="10800000">3 小时</option>
+          <option value="14400000">4 小时</option>
+        </select>
+      </div>
     </div>
     <div class="field">
       <label>任务指令 (Prompt)</label>
@@ -1877,6 +1899,7 @@ export function renderHtml({ mcpApp = false } = {}) {
     const routing = state.routing || {};
     const rMode = settings.routingMode || 'smart';
     const autoEsc = settings.autoEscalate !== false;
+    const defTimeoutMs = Number(settings.defaultTimeoutMs) || 3600000;
     const installedEngines = Object.values(engines).filter(e => e.installed);
     const defEngId = settings.defaultEngine || 'dsh';
     const defEngObj = engines[defEngId] || {};
@@ -1887,6 +1910,7 @@ export function renderHtml({ mcpApp = false } = {}) {
     const routingSig = JSON.stringify({
       rMode,
       autoEsc,
+      defTimeoutMs,
       def: defEngId,
       defBaseModel,
       curHeavyModel,
@@ -1905,6 +1929,18 @@ export function renderHtml({ mcpApp = false } = {}) {
       if (escBtn) {
         escBtn.classList.toggle('on', autoEsc);
         escBtn.textContent = autoEsc ? '🙋 遇难退回' : '🙋 退回:关';
+      }
+      const toSel = document.getElementById('routing-timeout-sel');
+      if (toSel && document.activeElement !== toSel) {
+        const valStr = String(defTimeoutMs);
+        if (!Array.from(toSel.options).some(o => o.value === valStr)) {
+          const mins = Math.max(1, Math.round(defTimeoutMs / 60000));
+          const opt = document.createElement('option');
+          opt.value = valStr;
+          opt.textContent = '⏱️ 超时: ' + mins + '分';
+          toSel.appendChild(opt);
+        }
+        toSel.value = valStr;
       }
       const rDesc = document.getElementById('routing-desc');
       if (rDesc && routing.summary) rDesc.textContent = routing.summary;
@@ -2463,6 +2499,13 @@ export function renderHtml({ mcpApp = false } = {}) {
     await saveSettingsPatch(patch, '已恢复 ' + engId.toUpperCase() + ' 原生默认配置');
   });
 
+  document.getElementById('routing-timeout-sel')?.addEventListener('change', async e => {
+    const val = Number(e.target.value);
+    if (!Number.isFinite(val) || val <= 0) return;
+    const mins = Math.round(val / 60000);
+    await saveSettingsPatch({ defaultTimeoutMs: val }, '全局默认单次超时已设为 ' + (mins >= 60 && mins % 60 === 0 ? (mins / 60) + ' 小时' : mins + ' 分钟'));
+  });
+
   document.getElementById('routing-modes')?.addEventListener('click', async e => {
     if (e.target.closest('#toggle-escalate-btn')) {
       const nextEsc = !(state?.settings?.autoEscalate !== false);
@@ -2870,6 +2913,7 @@ export function renderHtml({ mcpApp = false } = {}) {
     const permission = document.getElementById('c-perm').value;
     const role = document.getElementById('c-role').value.trim() || '快速执行任务';
     const model = (document.getElementById('c-model')?.value || '').trim();
+    const timeoutVal = Number(document.getElementById('c-timeout')?.value || 0);
     if (!engine) { showToast('未检测到可用 CLI 引擎，请先安装 dsh / codex / claude 等'); return; }
     if (!prompt) { showToast('请先输入任务指令'); return; }
     if (!cwd) { showToast('请先填写有效的工作目录 (cwd)'); return; }
@@ -2886,6 +2930,7 @@ export function renderHtml({ mcpApp = false } = {}) {
           role,
           cwd,
           model: model || undefined,
+          ...(Number.isFinite(timeoutVal) && timeoutVal > 0 ? { timeoutMs: timeoutVal } : {}),
           sessionId: resumeSessionId || undefined,
           prompt
         })
@@ -3052,6 +3097,7 @@ export async function handleMonitorApiRequest({ route, body = {}, runner, dataDi
         role: body.role || '面板快速任务',
         permission: typeof body?.permission === 'string' && body.permission.trim() ? body.permission.trim() : undefined,
         allowReadOnlyDowngrade: Boolean(body?.allowReadOnlyDowngrade),
+        ...(Number.isFinite(Number(body?.timeoutMs)) && Number(body?.timeoutMs) > 0 ? { timeoutMs: Number(body.timeoutMs) } : {}),
         model: body.model || '',
         sessionId: body.sessionId || '',
         async: true
