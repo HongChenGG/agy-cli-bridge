@@ -55,8 +55,8 @@ import {
   writeSettings
 } from '../lib/store.mjs';
 import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
-import { createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectEscalationSignal, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv, WEB_DEFAULT_WAIT_MS } from '../lib/runner.mjs';
-import { createBridgeMcpServer, createStdioFrameParser, isMonitorHealthCurrent, probeMonitorHealth } from './cli-bridge-mcp.mjs';
+import { clampMcpWaitMs, createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectEscalationSignal, IDE_MCP_MAX_WAIT_MS, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv, WEB_DEFAULT_WAIT_MS } from '../lib/runner.mjs';
+import { createBridgeMcpServer, createStdioFrameParser, isMonitorHealthCurrent, probeMonitorHealth, TOOLS } from './cli-bridge-mcp.mjs';
 import { startMonitorServer } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1493,11 +1493,21 @@ setInterval(() => {}, 1000);
   assert.equal(polyGitDiff.subRepos[0].name, 'child-app');
   assert.equal(polyGitDiff.subRepos[0].clean, false);
 
-  // 34. IDE default wait window (240s / 300s hint), Web SSE preservation (20s), and monitor /healthz version hot-recycle guard
-  assert.equal(DEFAULT_WAIT_MS, 240_000, 'IDE default wait window should be 240s (4 min) to cut polling overhead');
+  // 34. IDE default wait window (150s default / 165s MCP ceiling below 180s client limit), Web SSE preservation (20s), and monitor /healthz version hot-recycle guard
+  assert.equal(DEFAULT_WAIT_MS, 150_000, 'IDE default wait window should be 150s (2.5 min) with 30s cushion below 180s IDE MCP limit');
   assert.equal(WEB_DEFAULT_WAIT_MS, 20_000, 'Web MCP default wait must stay at 20s below SSE timeout');
-  assert.equal(MAX_WAIT_MS, 300_000, 'Max per-call wait ceiling should be 300s (5 min)');
-  assert.ok(buildRoutingRulesMarkdown(readSettings(dataDir)).includes('waitMs: 300000'), 'IDE routing rules must advise waitMs: 300000 for stillRunning');
+  assert.equal(IDE_MCP_MAX_WAIT_MS, 165_000, 'IDE MCP per-call wait cap must stay at 165s below 180s client cutoff');
+  assert.equal(MAX_WAIT_MS, 300_000, 'Direct CLI per-call wait ceiling should remain 300s (5 min)');
+  assert.equal(clampMcpWaitMs(undefined, { webMode: false }), undefined);
+  assert.equal(clampMcpWaitMs(0, { webMode: false }), 0);
+  assert.equal(clampMcpWaitMs('0', { webMode: false }), 0);
+  assert.equal(clampMcpWaitMs(120_000, { webMode: false }), 120_000);
+  assert.equal(clampMcpWaitMs(240_000, { webMode: false }), IDE_MCP_MAX_WAIT_MS);
+  assert.equal(clampMcpWaitMs(300_000, { webMode: false }), IDE_MCP_MAX_WAIT_MS);
+  assert.equal(clampMcpWaitMs(250_000, { webMode: true }), 250_000);
+  const runToolSchemaDesc = TOOLS.find(t => t.name === 'cli_worker_run')?.inputSchema?.properties?.waitMs?.description || '';
+  assert.ok(runToolSchemaDesc.includes('150000') && runToolSchemaDesc.includes('165000'), 'MCP waitMs schema must document 150000 default and 165000 IDE MCP cap');
+  assert.ok(buildRoutingRulesMarkdown(readSettings(dataDir)).includes('waitMs: 150000'), 'IDE routing rules must advise waitMs: 150000 for stillRunning');
 
   const waitHintDataDir = join(tempRoot, 'wait-hint-data');
   mkdirSync(waitHintDataDir, { recursive: true });
@@ -1520,12 +1530,12 @@ setInterval(() => {}, 1000);
     delete process.env.AGY_WEB_MCP_MODE;
     const ideWaitRes = await waitHintRunner.waitForTask(runningSampleId, 50);
     assert.equal(ideWaitRes.stillRunning, true);
-    assert.ok(ideWaitRes.message?.includes('waitMs: 300000'), 'IDE stillRunning hint should pass waitMs: 300000');
+    assert.ok(ideWaitRes.message?.includes('waitMs: 150000'), 'IDE stillRunning hint should pass waitMs: 150000');
 
     process.env.AGY_WEB_MCP_MODE = '1';
     const webWaitRes = await waitHintRunner.waitForTask(runningSampleId, 0);
     assert.equal(webWaitRes.stillRunning, true);
-    assert.equal(webWaitRes.message?.includes('waitMs:'), false, 'Web MCP mode stillRunning hint must NOT force waitMs: 300000');
+    assert.equal(webWaitRes.message?.includes('waitMs:'), false, 'Web MCP mode stillRunning hint must NOT force waitMs: 150000');
   } finally {
     if (prevWebEnv === undefined) delete process.env.AGY_WEB_MCP_MODE;
     else process.env.AGY_WEB_MCP_MODE = prevWebEnv;

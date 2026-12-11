@@ -26,7 +26,7 @@ Check active `rules/AGENTS.md` (or `cli_list_engines` -> `routing`):
    - `preset: "review"`: Cross-model read-only review mode — automatically enforces `read-only`, attaches current staged/unstaged/untracked diff, and applies high/medium/low severity rubric.
    - `engine: "acp"`: Universal ACP protocol adapter (`model: "kimi"`, `"qwen"`, `"codebuddy"`, `"mcode"`, `"kimi::<subModel>"`, or `"cmd::<command>"`).
    - `model` works across all engines (including `dsh` via automatic `--patch` overlay, e.g. `"wb::cn:glm-5.3"` or `"cn:glm-5.3"`).
-   - Long tasks (`stillRunning: true`): continue waiting with `cli_worker_run({ taskId, waitOnly: true, waitMs: 300000 })` (5-min per poll in IDE mode, reducing main-model polling wakeups; omit `waitMs` in Web mode) — never re-send the prompt!
+   - Long tasks (`stillRunning: true`): continue waiting with `cli_worker_run({ taskId, waitOnly: true, waitMs: 150000 })` (2.5-min per poll in IDE mode, safely below Antigravity's 180s MCP tool-call deadline; omit `waitMs` in Web mode) — never re-send the prompt!
    - **Post-Run Acceptance Triage SOP (Mandatory — never pause to ask the user "should I fix it or send it back?")**:
      1. Immediately inspect changes with `cli_workspace_diff({ cwd })`.
      2. **Small issues (≤ 25 lines, minor edge-case/condition/lint tweaks in context)** → Main model fixes directly via `edit_file` and runs verification.

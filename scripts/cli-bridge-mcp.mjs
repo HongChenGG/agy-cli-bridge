@@ -5,7 +5,7 @@ import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findNodeExecutable, inspectWorkspaceDiff, killProcessTree, SUPPORTED_ENGINES, syncDshHeadlessConfig } from '../lib/adapters.mjs';
-import { createCliBridgeRunner } from '../lib/runner.mjs';
+import { clampMcpWaitMs, createCliBridgeRunner } from '../lib/runner.mjs';
 import { clearFinishedTasks, isProcessAlive, issueDashboardTicket, readPluginVersion, readState, resolveDataDir, writeSettings } from '../lib/store.mjs';
 import { handleMonitorApiRequest, renderHtml } from '../sidecars/monitor/main.mjs';
 
@@ -452,7 +452,7 @@ export const TOOLS = [
         },
         waitMs: {
           type: 'integer',
-          description: 'Per-call wait time in milliseconds (default 240000 in IDE stdio MCP / 20000 in Web MCP mode, max 300000). Use 0 for immediate async launch or status check.'
+          description: 'Per-call wait time in milliseconds (default 150000 in IDE stdio MCP / 20000 in Web MCP mode; IDE MCP calls are capped at 165000 to stay below the 180s client tool-call deadline). Use 0 for immediate async launch or status check.'
         },
         async: {
           type: 'boolean',
@@ -694,12 +694,13 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
       return makeToolResult(res, false);
     }
     if (name === 'cli_worker_run') {
+      const safeWaitMs = clampMcpWaitMs(args.waitMs);
       if (args.waitOnly) {
         const key = args.taskId || args.sessionId;
-        const res = await runner.waitForTask(key, args.waitMs);
+        const res = await runner.waitForTask(key, safeWaitMs);
         return makeToolResult(res, !res.ok);
       }
-      const res = await runner.runTask(args);
+      const res = await runner.runTask({ ...args, waitMs: safeWaitMs });
       return makeToolResult(res, !res.ok);
     }
     if (name === 'cli_worker_stop') {
