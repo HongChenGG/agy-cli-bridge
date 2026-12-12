@@ -1661,13 +1661,16 @@ setInterval(() => {}, 1000);
   assert.equal(mergedAvailable[0].value, 'hongchen::deepseek-v4.1-flash');
   assert.deepEqual(mergedAvailable[0].reasoningEfforts, ['off', 'low', 'medium', 'high', 'max']);
 
-  // Unsupported xhigh on deepseek-v4.1-flash must clamp to max
+  // Unsupported xhigh on deepseek-v4.1-flash must map to high (matching DeepSeek effort mapping),
+  // ultra -> max, minimal -> low
   const clampedFlash = resolveDshReasoningEffort('xhigh', {
     model: 'hongchen::deepseek-v4.1-flash',
     dshCatalog: effortCatalog
   });
-  assert.equal(clampedFlash.effort, 'max');
+  assert.equal(clampedFlash.effort, 'high');
   assert.equal(clampedFlash.downgraded, true);
+  assert.equal(resolveDshReasoningEffort('ultra', { model: 'hongchen::deepseek-v4.1-flash', dshCatalog: effortCatalog }).effort, 'max');
+  assert.equal(resolveDshReasoningEffort('minimal', { model: 'hongchen::deepseek-v4.1-flash', dshCatalog: effortCatalog }).effort, 'low');
 
   // Model without reasoningEfforts must suppress any non-off effort
   const suppressedGlobal = resolveDshReasoningEffort('xhigh', {
@@ -1691,7 +1694,7 @@ setInterval(() => {}, 1000);
     tempDir: join(tempRoot, 'dsh-effort-tmp')
   });
   const clampedPatchText = readFileSync(launchClamped.cleanupFile, 'utf8');
-  assert.ok(clampedPatchText.includes('reasoningEffort: "max"'), `Expected clamped reasoningEffort "max", got:\n${clampedPatchText}`);
+  assert.ok(clampedPatchText.includes('reasoningEffort: "high"'), `Expected clamped reasoningEffort "high", got:\n${clampedPatchText}`);
 
   const launchSuppressed = buildEngineLaunch({
     engine: 'dsh',
