@@ -1416,7 +1416,8 @@ export function renderHtml({ mcpApp = false } = {}) {
       <option value="low">思考: 低</option>
       <option value="medium">思考: 中</option>
       <option value="high">思考: 高</option>
-      <option value="xhigh">思考: 极高</option>
+      <option value="max">思考: 极高 (max)</option>
+      <option value="xhigh">思考: 超高 (xhigh)</option>
     </select>
     <button class="mini-btn" id="mbar-reset" hidden title="恢复该引擎原生默认模型">↺ 默认</button>
   </section>
@@ -2017,10 +2018,22 @@ export function renderHtml({ mcpApp = false } = {}) {
     const curCfgEng = engines[selectedCfgEngine] || {};
     const curConfigured = (settings.engineModels && settings.engineModels[selectedCfgEngine]) || '';
     const curEffort = settings.dshReasoningEffort || '';
+    const activeDshKey = selectedCfgEngine === 'dsh'
+      ? (curConfigured || (curCfgEng.dshConfig?.activeProvider && curCfgEng.dshConfig?.activeModel
+          ? (curCfgEng.dshConfig.activeProvider + '::' + curCfgEng.dshConfig.activeModel)
+          : (curCfgEng.nativeModel || curCfgEng.model || '')))
+      : '';
+    const matchedDshModel = selectedCfgEngine === 'dsh'
+      ? (curCfgEng.availableModels || []).find(m => m && (m.value === activeDshKey || m.model === activeDshKey))
+      : null;
+    const declaredEfforts = matchedDshModel && Array.isArray(matchedDshModel.reasoningEfforts)
+      ? matchedDshModel.reasoningEfforts.filter(x => x && x !== 'off')
+      : null;
     const modelBarSig = JSON.stringify({
       sel: selectedCfgEngine,
       cfg: curConfigured,
       eff: curEffort,
+      effOpts: declaredEfforts ? declaredEfforts.join(',') : 'all',
       native: curCfgEng.nativeModel || curCfgEng.model || '',
       cnt: (curCfgEng.availableModels || []).length,
       inst: installedEngines.map(e => e.id)
@@ -2038,7 +2051,35 @@ export function renderHtml({ mcpApp = false } = {}) {
       }
       if (mbarEffort) {
         mbarEffort.hidden = selectedCfgEngine !== 'dsh';
-        if (document.activeElement !== mbarEffort) mbarEffort.value = curEffort;
+        if (selectedCfgEngine === 'dsh') {
+          if (declaredEfforts && declaredEfforts.length === 0) {
+            mbarEffort.disabled = true;
+            mbarEffort.title = '当前所选 DSH 模型未声明思考档位，运行时会自动关闭 reasoningEffort';
+            mbarEffort.innerHTML = '<option value="">思考: 模型不支持</option>';
+            mbarEffort.value = '';
+          } else {
+            mbarEffort.disabled = false;
+            mbarEffort.title = 'DSH 推理思考强度（按当前模型声明自动过滤）';
+            const effortLabels = {
+              off: '思考: 关',
+              low: '思考: 低',
+              medium: '思考: 中',
+              high: '思考: 高',
+              max: '思考: 极高 (max)',
+              xhigh: '思考: 超高 (xhigh)'
+            };
+            const allowList = declaredEfforts ? ['off', ...declaredEfforts] : ['off', 'low', 'medium', 'high', 'max', 'xhigh'];
+            const opts = ['<option value="">思考: 默认</option>'];
+            for (const k of allowList) {
+              opts.push('<option value="' + esc(k) + '">' + esc(effortLabels[k] || ('思考: ' + k)) + '</option>');
+            }
+            if (curEffort && !allowList.includes(curEffort)) {
+              opts.push('<option value="' + esc(curEffort) + '">' + esc('思考: ' + curEffort + ' (将自动降级)') + '</option>');
+            }
+            mbarEffort.innerHTML = opts.join('');
+            if (document.activeElement !== mbarEffort) mbarEffort.value = curEffort;
+          }
+        }
       }
       if (mbarReset) {
         mbarReset.hidden = !(curConfigured || (selectedCfgEngine === 'dsh' && curEffort));

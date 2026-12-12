@@ -31,8 +31,10 @@ import {
   parseDshModelOverride,
   parseDshModelsCatalog,
   readClaudeSanitizedBaseUrlOverride,
+  readDshAvailableModels,
   readVersionFromPackageJson,
   resolveAcpLaunch,
+  resolveDshReasoningEffort,
   resolveWindowsCmdShim,
   syncDshHeadlessConfig
 } from '../lib/adapters.mjs';
@@ -1614,7 +1616,102 @@ setInterval(() => {}, 1000);
   assert.equal(inspectDirectSubRepos(exactTwoDir, { maxSubRepos: 2, totalBudgetMs: 1000, gitRunner: fastGitRunner }).truncated, false);
   assert.equal(inspectDirectSubRepos(subBudgetParent, { maxSubRepos: 2, totalBudgetMs: 1000, gitRunner: fastGitRunner }).truncated, true);
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (35/35 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 36. DSH per-model reasoningEfforts catalog parsing + safe fallback/suppression
+  const effortCatalogHome = join(tempRoot, 'dsh-effort-catalog-home');
+  mkdirSync(join(effortCatalogHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
+  mkdirSync(join(effortCatalogHome, '.dsh', 'profiles', 'headless'), { recursive: true });
+  const effortYaml = [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      hongchen:',
+    '        models:',
+    '          - id: deepseek-v4.1-flash',
+    '            name: deepseek-v4.1-flash',
+    '            input:',
+    '              - text',
+    '            reasoningEfforts:',
+    '              off: null',
+    '              low: low',
+    '              medium: medium',
+    '              high: high',
+    '              max: max',
+    '          - id: global:deepseek-v4.1-flash',
+    '            name: global:deepseek-v4.1-flash',
+    '          - id: particle-ai/particle-1:free',
+    '            name: particle-ai/particle-1:free',
+    '            reasoningEfforts:',
+    '              off: null',
+    '              high: high',
+    '              xhigh: xhigh',
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: hongchen',
+    '    model: deepseek-v4.1-flash',
+    '    reasoningEffort: high'
+  ].join('\n');
+  writeFileSync(join(effortCatalogHome, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'), effortYaml, 'utf8');
+  const effortCatalog = parseDshModelsCatalog(effortYaml);
+  assert.equal(effortCatalog.length, 3);
+  assert.deepEqual(effortCatalog[0].reasoningEfforts, ['off', 'low', 'medium', 'high', 'max']);
+  assert.deepEqual(effortCatalog[1].reasoningEfforts, []);
+  assert.deepEqual(effortCatalog[2].reasoningEfforts, ['off', 'high', 'xhigh']);
+
+  const mergedAvailable = readDshAvailableModels(effortCatalogHome);
+  assert.equal(mergedAvailable[0].value, 'hongchen::deepseek-v4.1-flash');
+  assert.deepEqual(mergedAvailable[0].reasoningEfforts, ['off', 'low', 'medium', 'high', 'max']);
+
+  // Unsupported xhigh on deepseek-v4.1-flash must clamp to max
+  const clampedFlash = resolveDshReasoningEffort('xhigh', {
+    model: 'hongchen::deepseek-v4.1-flash',
+    dshCatalog: effortCatalog
+  });
+  assert.equal(clampedFlash.effort, 'max');
+  assert.equal(clampedFlash.downgraded, true);
+
+  // Model without reasoningEfforts must suppress any non-off effort
+  const suppressedGlobal = resolveDshReasoningEffort('xhigh', {
+    model: 'hongchen::global:deepseek-v4.1-flash',
+    dshCatalog: effortCatalog
+  });
+  assert.equal(suppressedGlobal.effort, '');
+  assert.equal(suppressedGlobal.downgraded, true);
+  assert.equal(suppressedGlobal.unsupported, true);
+
+  // buildEngineLaunch must emit clamped effort for flash and omit reasoningEffort for global model
+  const launchClamped = buildEngineLaunch({
+    engine: 'dsh',
+    binPath: fakeDshJs,
+    runtimePath: fakeNode24,
+    prompt: 'hello clamped',
+    cwd: tempRoot,
+    model: 'hongchen::deepseek-v4.1-flash',
+    reasoningEffort: 'xhigh',
+    dshCatalog: effortCatalog,
+    tempDir: join(tempRoot, 'dsh-effort-tmp')
+  });
+  const clampedPatchText = readFileSync(launchClamped.cleanupFile, 'utf8');
+  assert.ok(clampedPatchText.includes('reasoningEffort: "max"'), `Expected clamped reasoningEffort "max", got:\n${clampedPatchText}`);
+
+  const launchSuppressed = buildEngineLaunch({
+    engine: 'dsh',
+    binPath: fakeDshJs,
+    runtimePath: fakeNode24,
+    prompt: 'hello suppressed',
+    cwd: tempRoot,
+    model: 'hongchen::global:deepseek-v4.1-flash',
+    reasoningEffort: 'xhigh',
+    dshCatalog: effortCatalog,
+    tempDir: join(tempRoot, 'dsh-effort-tmp')
+  });
+  const suppressedPatchText = readFileSync(launchSuppressed.cleanupFile, 'utf8');
+  assert.ok(!suppressedPatchText.includes('reasoningEffort:'), `Expected omitted reasoningEffort for model without reasoningEfforts, got:\n${suppressedPatchText}`);
+
+  // writeSettings accepts 'max' as a valid DSH effort
+  const maxEffortCfg = writeSettings({ dshReasoningEffort: 'max' }, routeDataDir);
+  assert.equal(maxEffortCfg.dshReasoningEffort, 'max');
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (36/36 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }
