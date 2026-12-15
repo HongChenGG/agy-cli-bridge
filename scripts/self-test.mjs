@@ -1720,10 +1720,15 @@ setInterval(() => {}, 1000);
   assert.ok(runEffortEnum.indexOf('xhigh') >= 0 && runEffortEnum.indexOf('xhigh') < runEffortEnum.indexOf('max'), 'cli_worker_run reasoningEffort enum must order xhigh before max');
   assert.ok(syncEffortEnum.indexOf('xhigh') >= 0 && syncEffortEnum.indexOf('xhigh') < syncEffortEnum.indexOf('max'), 'cli_sync_dsh_config dshReasoningEffort enum must order xhigh before max');
   const monitorHtml = renderHtml();
-  const xhighOptIdx = monitorHtml.indexOf('<option value="xhigh">');
-  const maxOptIdx = monitorHtml.indexOf('<option value="max">');
-  assert.ok(xhighOptIdx > 0 && maxOptIdx > xhighOptIdx, 'Monitor effort select must render xhigh before max (max is highest)');
-  assert.ok(monitorHtml.includes("max: '思考: 最高 (max)'") && monitorHtml.includes("xhigh: '思考: 极高 (xhigh)'"), 'Monitor effort labels must identify max as highest above xhigh');
+  const xhighOptIdx = monitorHtml.indexOf('<option value="xhigh">思考: xhigh</option>');
+  const maxOptIdx = monitorHtml.indexOf('<option value="max">思考: max</option>');
+  assert.ok(xhighOptIdx > 0 && maxOptIdx > xhighOptIdx, 'Monitor effort select must render English xhigh before max');
+  assert.ok(
+    monitorHtml.includes('<option value="low">思考: low</option>')
+      && monitorHtml.includes('<option value="medium">思考: medium</option>')
+      && monitorHtml.includes('<option value="high">思考: high</option>'),
+    'Monitor effort options must use English effort names (low/medium/high/xhigh/max)'
+  );
 
   console.log(`[PASS] agy-cli-bridge self-test suite passed (36/36 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {

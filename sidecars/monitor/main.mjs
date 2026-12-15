@@ -1412,12 +1412,12 @@ export function renderHtml({ mcpApp = false } = {}) {
     </div>
     <select id="mbar-effort" class="mbar-effort-sel" title="DSH 推理思考强度">
       <option value="">思考: 默认</option>
-      <option value="off">思考: 关</option>
-      <option value="low">思考: 低</option>
-      <option value="medium">思考: 中</option>
-      <option value="high">思考: 高</option>
-      <option value="xhigh">思考: 极高 (xhigh)</option>
-      <option value="max">思考: 最高 (max)</option>
+      <option value="off">思考: off</option>
+      <option value="low">思考: low</option>
+      <option value="medium">思考: medium</option>
+      <option value="high">思考: high</option>
+      <option value="xhigh">思考: xhigh</option>
+      <option value="max">思考: max</option>
     </select>
     <button class="mini-btn" id="mbar-reset" hidden title="恢复该引擎原生默认模型">↺ 默认</button>
   </section>
@@ -2060,20 +2060,18 @@ export function renderHtml({ mcpApp = false } = {}) {
           } else {
             mbarEffort.disabled = false;
             mbarEffort.title = 'DSH 推理思考强度（按当前模型声明自动过滤）';
-            const effortLabels = {
-              off: '思考: 关',
-              minimal: '思考: 极低 (minimal)',
-              low: '思考: 低',
-              medium: '思考: 中',
-              high: '思考: 高',
-              xhigh: '思考: 极高 (xhigh)',
-              max: '思考: 最高 (max)',
-              ultra: '思考: 极限 (ultra)'
+            const effortRank = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+            const rankOf = k => {
+              const idx = effortRank.indexOf(k);
+              return idx === -1 ? effortRank.length : idx;
             };
-            const allowList = declaredEfforts ? ['off', ...declaredEfforts] : ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
+            const orderedDeclared = declaredEfforts
+              ? [...declaredEfforts].sort((a, b) => rankOf(a) - rankOf(b))
+              : null;
+            const allowList = orderedDeclared ? ['off', ...orderedDeclared] : ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
             const opts = ['<option value="">思考: 默认</option>'];
             for (const k of allowList) {
-              opts.push('<option value="' + esc(k) + '">' + esc(effortLabels[k] || ('思考: ' + k)) + '</option>');
+              opts.push('<option value="' + esc(k) + '">' + esc('思考: ' + k) + '</option>');
             }
             if (curEffort && !allowList.includes(curEffort)) {
               opts.push('<option value="' + esc(curEffort) + '">' + esc('思考: ' + curEffort + ' (将自动降级)') + '</option>');
