@@ -6,10 +6,10 @@
     <a href="./README.md">简体中文</a> · <a href="./README_EN.md"><strong>English</strong></a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.6.5-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.6.6-38e8ff?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/node-%3E%3D20%20(Node10%20auto--switch)-60a5fa?style=flat-square" alt="Node >= 20" />
-    <img src="https://img.shields.io/badge/self--test-35%2F35%20passing-22c55e?style=flat-square" alt="Self Test" />
+    <img src="https://img.shields.io/badge/self--test-36%2F36%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
     <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
@@ -71,7 +71,7 @@ When routing a cost-effective coding model like `deepseek-v4.1-flash` across dif
 
 | Local CLI | Single-Turn Prompt Overhead | Typical Wall Time | KV Cache Reuse | Recommendation |
 | :--- | :---: | :---: | :---: | :--- |
-| **DSH** | **~7.3k tokens** | **~9.5s** | **96%–98%** | **🌟 Best Overall Primary Executor**: Built for interleaved reasoning, dynamic `low`–`xhigh` effort control, highest multi-step cache savings |
+| **DSH** | **~7.3k tokens** | **~9.5s** | **96%–98%** | **🌟 Best Overall Primary Executor**: Built for interleaved reasoning, dynamic `low`–`max` effort control, highest multi-step cache savings |
 | **Pi** | **~4.8k tokens** | **~8.9s** | **65%–90%+** | **⚡ Fastest & Lightest**: Minimal system prompt overhead, ideal for snappy scripts and quick module edits |
 | **Claude Code** | ~36.3k tokens | ~11.6s | Gateway-dependent | **🧩 Best for `.claude` Hooks/Plugins Users**: Moderate prompt overhead when custom hooks/skills are active |
 | **Codex** | ~71.5k tokens | ~33.5s | ~75% | **🛡️ Best for Native OpenAI/Codex Models**: Heavy bundled plugin prompt (~71k tokens) and shell-spawned file writes |

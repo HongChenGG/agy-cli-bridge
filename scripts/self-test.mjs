@@ -56,13 +56,14 @@ import {
   resetUsageStats,
   syncRoutingRuleFile,
   upsertTask,
+  VALID_DSH_EFFORTS,
   withStoreLock,
   writeSettings
 } from '../lib/store.mjs';
 import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
 import { clampMcpWaitMs, createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectEscalationSignal, IDE_MCP_MAX_WAIT_MS, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv, WEB_DEFAULT_WAIT_MS } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser, isMonitorHealthCurrent, probeMonitorHealth, TOOLS } from './cli-bridge-mcp.mjs';
-import { startMonitorServer } from '../sidecars/monitor/main.mjs';
+import { renderHtml, startMonitorServer } from '../sidecars/monitor/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..');
@@ -1710,9 +1711,19 @@ setInterval(() => {}, 1000);
   const suppressedPatchText = readFileSync(launchSuppressed.cleanupFile, 'utf8');
   assert.ok(!suppressedPatchText.includes('reasoningEffort:'), `Expected omitted reasoningEffort for model without reasoningEfforts, got:\n${suppressedPatchText}`);
 
-  // writeSettings accepts 'max' as a valid DSH effort
+  // writeSettings accepts 'max' as a valid DSH effort and keeps max > xhigh ordering across store, MCP & monitor UI
   const maxEffortCfg = writeSettings({ dshReasoningEffort: 'max' }, routeDataDir);
   assert.equal(maxEffortCfg.dshReasoningEffort, 'max');
+  assert.ok(VALID_DSH_EFFORTS.indexOf('xhigh') < VALID_DSH_EFFORTS.indexOf('max'), 'VALID_DSH_EFFORTS must order xhigh before max');
+  const runEffortEnum = TOOLS.find(t => t.name === 'cli_worker_run')?.inputSchema?.properties?.reasoningEffort?.enum || [];
+  const syncEffortEnum = TOOLS.find(t => t.name === 'cli_sync_dsh_config')?.inputSchema?.properties?.dshReasoningEffort?.enum || [];
+  assert.ok(runEffortEnum.indexOf('xhigh') >= 0 && runEffortEnum.indexOf('xhigh') < runEffortEnum.indexOf('max'), 'cli_worker_run reasoningEffort enum must order xhigh before max');
+  assert.ok(syncEffortEnum.indexOf('xhigh') >= 0 && syncEffortEnum.indexOf('xhigh') < syncEffortEnum.indexOf('max'), 'cli_sync_dsh_config dshReasoningEffort enum must order xhigh before max');
+  const monitorHtml = renderHtml();
+  const xhighOptIdx = monitorHtml.indexOf('<option value="xhigh">');
+  const maxOptIdx = monitorHtml.indexOf('<option value="max">');
+  assert.ok(xhighOptIdx > 0 && maxOptIdx > xhighOptIdx, 'Monitor effort select must render xhigh before max (max is highest)');
+  assert.ok(monitorHtml.includes("max: '思考: 最高 (max)'") && monitorHtml.includes("xhigh: '思考: 极高 (xhigh)'"), 'Monitor effort labels must identify max as highest above xhigh');
 
   console.log(`[PASS] agy-cli-bridge self-test suite passed (36/36 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {

@@ -1416,8 +1416,8 @@ export function renderHtml({ mcpApp = false } = {}) {
       <option value="low">思考: 低</option>
       <option value="medium">思考: 中</option>
       <option value="high">思考: 高</option>
-      <option value="max">思考: 极高 (max)</option>
-      <option value="xhigh">思考: 超高 (xhigh)</option>
+      <option value="xhigh">思考: 极高 (xhigh)</option>
+      <option value="max">思考: 最高 (max)</option>
     </select>
     <button class="mini-btn" id="mbar-reset" hidden title="恢复该引擎原生默认模型">↺ 默认</button>
   </section>
@@ -2062,13 +2062,15 @@ export function renderHtml({ mcpApp = false } = {}) {
             mbarEffort.title = 'DSH 推理思考强度（按当前模型声明自动过滤）';
             const effortLabels = {
               off: '思考: 关',
+              minimal: '思考: 极低 (minimal)',
               low: '思考: 低',
               medium: '思考: 中',
               high: '思考: 高',
-              max: '思考: 极高 (max)',
-              xhigh: '思考: 超高 (xhigh)'
+              xhigh: '思考: 极高 (xhigh)',
+              max: '思考: 最高 (max)',
+              ultra: '思考: 极限 (ultra)'
             };
-            const allowList = declaredEfforts ? ['off', ...declaredEfforts] : ['off', 'low', 'medium', 'high', 'max', 'xhigh'];
+            const allowList = declaredEfforts ? ['off', ...declaredEfforts] : ['off', 'low', 'medium', 'high', 'xhigh', 'max'];
             const opts = ['<option value="">思考: 默认</option>'];
             for (const k of allowList) {
               opts.push('<option value="' + esc(k) + '">' + esc(effortLabels[k] || ('思考: ' + k)) + '</option>');

@@ -435,7 +435,7 @@ export const TOOLS = [
         },
         reasoningEffort: {
           type: 'string',
-          enum: ['off', 'low', 'medium', 'high', 'max', 'xhigh'],
+          enum: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
           description: 'Optional reasoning effort override for DSH (automatically clamped/mapped to model-supported levels).'
         },
         sessionId: {
@@ -533,7 +533,7 @@ export const TOOLS = [
         },
         dshReasoningEffort: {
           type: 'string',
-          enum: ['', 'off', 'low', 'medium', 'high', 'max', 'xhigh'],
+          enum: ['', 'off', 'low', 'medium', 'high', 'xhigh', 'max'],
           description: 'Optional: default reasoning effort for DSH ("" follows profile config; automatically clamped to model-supported levels).'
         },
         defaultTimeoutMs: {

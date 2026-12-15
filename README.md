@@ -6,10 +6,10 @@
     <a href="./README.md"><strong>简体中文</strong></a> · <a href="./README_EN.md">English</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.6.5-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.6.6-38e8ff?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/node-%3E%3D20%20(Node10%20auto--switch)-60a5fa?style=flat-square" alt="Node >= 20" />
-    <img src="https://img.shields.io/badge/self--test-35%2F35%20passing-22c55e?style=flat-square" alt="Self Test" />
+    <img src="https://img.shields.io/badge/self--test-36%2F36%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
     <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
@@ -71,7 +71,7 @@ flowchart LR
 
 | 本地 CLI | 单步系统提示词开销 | 典型完成耗时 | 缓存复用表现 | 选型定位与建议 |
 | :--- | :---: | :---: | :---: | :--- |
-| **DSH** | **~7.3k tokens** | **~9.5s** | **96%～98%**（长任务极稳） | **🌟 综合主力首选**：专为 DeepSeek 交错思考链打造，支持 `--patch` 动态切思考档位（`low`～`xhigh`），长链路重构缓存最省钱 |
+| **DSH** | **~7.3k tokens** | **~9.5s** | **96%～98%**（长任务极稳） | **🌟 综合主力首选**：专为 DeepSeek 交错思考链打造，支持 `--patch` 动态切思考档位（`low`～`max`），长链路重构缓存最省钱 |
 | **Pi** | **~4.8k tokens** | **~8.9s** | **65%～90%+** | **⚡ 极速轻量首选**：内置系统提示词包袱最小，适合追求极致响应速度的快速脚本与中小模块改动 |
 | **Claude Code** | ~36.3k tokens | ~11.6s | 视网关缓存支持 | **🧩 插件生态丰富**：适合重度依赖 `.claude` 技能/Hooks 体系的用户（系统提示词中等偏重） |
 | **Codex** | ~71.5k tokens | ~33.5s | ~75% | **🛡️ 强沙箱隔离**：内置插件提示词较重（首轮 ~71k tokens）且写文件经由 Shell 子进程，更推荐跑原生 GPT/Codex 模型而非第三方中转模型 |
@@ -84,7 +84,7 @@ flowchart LR
 ## 三、核心功能与国内网络 / CC Switch 免踩坑黑科技
 
 * **🖥️ 左侧导航栏全屏 MCP App + 右侧分栏双端同步**：原生集成 Antigravity `MCP App` 全局入口（左侧栏点 **「驭码」** 打开全屏指挥舱）与右侧分栏实时监控面板，并支持固定 Token 书签独立网页访问（`127.0.0.1:3890`）。
-* **🎛️ 全量模型零截断搜索 + 收藏置顶**：完整展开本机 `DSH`、`Pi`、`Codex`、`Claude`、`Gemini` 已配置的全部模型（不设 80 条截断），支持关键词秒筛、`★` 收藏置顶与自定义回车输入；`DSH` 原生支持 `--patch` 动态覆盖渠道、模型与思考档位（`off/low/medium/high/xhigh`）。
+* **🎛️ 全量模型零截断搜索 + 收藏置顶**：完整展开本机 `DSH`、`Pi`、`Codex`、`Claude`、`Gemini` 已配置的全部模型（不设 80 条截断），支持关键词秒筛、`★` 收藏置顶与自定义回车输入；`DSH` 原生支持 `--patch` 动态覆盖渠道、模型与思考档位（`off/low/medium/high/xhigh/max`）。
 * **🧠 Orchestrator 一主一从协同 + 遇难自动退回主脑**：默认锁定 **「单编译器同会话保缓存」**，支持同引擎内可选配置独立轻活子模型；内置 `[ESCALATE_TO_MAIN]` 遇难退回协议（`🙋 遇难退回`），本地模型连续 2 次卡壳自动停手保持代码干净，交回主脑亲自兜底。
 * **🌐 国内代理 & Cloudflare 防断流自愈**：
   * 自动为 Node.js 22/24 子进程注入 `NODE_USE_ENV_PROXY=1`（解决新版 Node 内置 `fetch/undici` 默认无视 `HTTP_PROXY` 裸连 Cloudflare 导致频繁 `Connection error. / ECONNRESET` 的顽疾，同时自动保护 `localhost/127.0.0.1` 本地回环）；
