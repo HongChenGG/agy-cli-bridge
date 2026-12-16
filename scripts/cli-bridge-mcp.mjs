@@ -622,6 +622,7 @@ function compactTaskForMcp(task, { isList = false } = {}) {
       stillRunning: Boolean(task.stillRunning),
       ...(task.timedOut ? { timedOut: true } : {}),
       ...(task.escalated ? { escalated: true } : {}),
+      ...(task.needsInput ? { needsInput: true } : {}),
       step: task.step || 0,
       durationMs: task.durationMs || 0,
       usage: task.usage,
@@ -817,7 +818,7 @@ export function createBridgeMcpServer({ dataDir = resolveDataDir(), send = obj =
       const isWebMode = process.env.AGY_WEB_MCP_MODE === '1';
       const WEB_COMPACT_DESC = {
         cli_list_engines: '查询本地 CLI 引擎状态、协作策略与运行中任务。',
-        cli_worker_run: '派发或等待本地 CLI 编码/测试任务（同一需求固定同一 engine 并复用 sessionId；stillRunning: true 时用 { taskId, waitOnly: true } 等待；escalated: true 时由你亲自接管）。',
+        cli_worker_run: '派发或等待本地 CLI 编码/测试任务（同一需求固定同一 engine 并复用 sessionId；stillRunning: true 时用 { taskId, waitOnly: true } 等待；needsInput: true 时带原 sessionId 回复澄清问题续跑；escalated: true 时由你亲自接管）。',
         cli_worker_stop: '按 taskId 中止本地 CLI 任务。',
         cli_sync_dsh_config: '同步 DSH 配置或更新驭码引擎/模型设置。',
         cli_workspace_diff: '查看工作区 git diff 或最近修改文件以验收代码。'

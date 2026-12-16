@@ -6,10 +6,10 @@
     <a href="./README.md">简体中文</a> · <a href="./README_EN.md"><strong>English</strong></a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.6.7-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.6.8-38e8ff?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/node-%3E%3D20%20(Node10%20auto--switch)-60a5fa?style=flat-square" alt="Node >= 20" />
-    <img src="https://img.shields.io/badge/self--test-36%2F36%20passing-22c55e?style=flat-square" alt="Self Test" />
+    <img src="https://img.shields.io/badge/self--test-37%2F37%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
     <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
@@ -84,7 +84,7 @@ When routing a cost-effective coding model like `deepseek-v4.1-flash` across dif
 ## 3. Key Features
 
 * **🖥️ Zero Runtime `node_modules`**: Built entirely on Node.js standard libraries (`>= 20`) plus an inlined, CSP-safe official `@modelcontextprotocol/ext-apps` bridge for Antigravity's left-sidebar full-page cockpit.
-* **🧠 Single-Executor Cache Continuity + `[ESCALATE_TO_MAIN]` Safety Net**: Prevents wasteful cross-CLI context fragmentation; if the local model hits two consecutive build/test failures or an architectural mismatch, it halts cleanly and hands control back to the main Orchestrator (`escalated: true`).
+* **🧠 Single-Executor Cache Continuity + `[ASK_MAIN]` Clarification + `[ESCALATE_TO_MAIN]` Safety Net**: Prevents wasteful cross-CLI context fragmentation; when hitting an ambiguity or design choice, the local worker emits `[ASK_MAIN]` (`needsInput: true`, surfaced as `💬 待回复`) so the Orchestrator answers via the same `sessionId` with warm KV cache; on hard blockers or two consecutive build/test failures, it halts cleanly via `[ESCALATE_TO_MAIN]` (`escalated: true`) for main-model takeover.
 * **🎛️ Full Un-Truncated Model Combobox**: Parses all local model catalogs (`DSH`, `Pi`, `Codex`, `Claude`, `Gemini`) without secret/API-key exposure—instant keyword filtering, `★` pinned favorites, and custom model ID entry.
 * **🌐 Proxy & Stream-Drop Self-Healing**:
   * Automatically injects `NODE_USE_ENV_PROXY=1` (with `NO_PROXY=localhost,127.0.0.1,::1`) when an HTTP(S) proxy is detected, fixing Node.js 22/24 `undici` `fetch()` ignoring `HTTP_PROXY` and hitting Cloudflare TLS `ECONNRESET` drops;

@@ -6,10 +6,10 @@
     <a href="./README.md"><strong>简体中文</strong></a> · <a href="./README_EN.md">English</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.6.7-38e8ff?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v1.6.8-38e8ff?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/dependencies-0%20(pure%20Node.js)-34d399?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/node-%3E%3D20%20(Node10%20auto--switch)-60a5fa?style=flat-square" alt="Node >= 20" />
-    <img src="https://img.shields.io/badge/self--test-36%2F36%20passing-22c55e?style=flat-square" alt="Self Test" />
+    <img src="https://img.shields.io/badge/self--test-37%2F37%20passing-22c55e?style=flat-square" alt="Self Test" />
     <img src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square" alt="MIT License" />
     <a href="https://linux.do" target="_blank"><img src="https://img.shields.io/badge/Community-LINUX%20DO-f59e0b?style=flat-square" alt="LINUX DO" /></a>
   </p>
@@ -85,7 +85,7 @@ flowchart LR
 
 * **🖥️ 左侧导航栏全屏 MCP App + 右侧分栏双端同步**：原生集成 Antigravity `MCP App` 全局入口（左侧栏点 **「驭码」** 打开全屏指挥舱）与右侧分栏实时监控面板，并支持固定 Token 书签独立网页访问（`127.0.0.1:3890`）。
 * **🎛️ 全量模型零截断搜索 + 收藏置顶**：完整展开本机 `DSH`、`Pi`、`Codex`、`Claude`、`Gemini` 已配置的全部模型（不设 80 条截断），支持关键词秒筛、`★` 收藏置顶与自定义回车输入；`DSH` 原生支持 `--patch` 动态覆盖渠道、模型与思考档位（`off/low/medium/high/xhigh/max`）。
-* **🧠 Orchestrator 一主一从协同 + 遇难自动退回主脑**：默认锁定 **「单编译器同会话保缓存」**，支持同引擎内可选配置独立轻活子模型；内置 `[ESCALATE_TO_MAIN]` 遇难退回协议（`🙋 遇难退回`），本地模型连续 2 次卡壳自动停手保持代码干净，交回主脑亲自兜底。
+* **🧠 Orchestrator 一主一从协同 + `[ASK_MAIN]` 澄清反问 + `[ESCALATE_TO_MAIN]` 遇难退回**：默认锁定 **「单编译器同会话保缓存」**，支持同引擎内可选配置独立轻活子模型；遇到需求/方案歧义时本地模型可输出 `[ASK_MAIN]` 触发 `💬 待回复`（主脑可直接或转问用户后带原 `sessionId` 续跑保缓存），连续 2 次卡壳则输出 `[ESCALATE_TO_MAIN]`（`🙋 交回主脑`）保持代码干净并交由主脑亲自兜底。
 * **🌐 国内代理 & Cloudflare 防断流自愈**：
   * 自动为 Node.js 22/24 子进程注入 `NODE_USE_ENV_PROXY=1`（解决新版 Node 内置 `fetch/undici` 默认无视 `HTTP_PROXY` 裸连 Cloudflare 导致频繁 `Connection error. / ECONNRESET` 的顽疾，同时自动保护 `localhost/127.0.0.1` 本地回环）；
   * 自动将 Windows `ALL_PROXY=socks5://` 归一为 HTTP 代理；

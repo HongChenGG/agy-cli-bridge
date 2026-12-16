@@ -780,6 +780,16 @@ export function renderHtml({ mcpApp = false } = {}) {
     border: 1px solid rgba(251, 191, 36, 0.45);
     flex: 0 0 auto;
   }
+  .ask-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    color: #a5f3fc;
+    background: rgba(56, 232, 255, 0.14);
+    border: 1px solid rgba(56, 232, 255, 0.42);
+    flex: 0 0 auto;
+  }
 
   .model-bar {
     display: flex;
@@ -1746,9 +1756,12 @@ export function renderHtml({ mcpApp = false } = {}) {
     return String(v);
   }
 
-  function statusIcon(status, timedOut) {
+  function statusIcon(status, timedOut, needsInput) {
     if (status === 'running') {
       return '<svg class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="rgba(56,232,255,0.22)" stroke-width="2.6"/><path d="M21 12a9 9 0 0 0-9-9" stroke="#38e8ff" stroke-width="2.6" stroke-linecap="round"/></svg>';
+    }
+    if (status === 'completed' && needsInput) {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="rgba(56,232,255,0.16)" stroke="#38e8ff" stroke-width="1.8"/><path d="M9.7 9.4a2.4 2.4 0 0 1 4.6.8c0 1.4-2.3 1.7-2.3 3.1" stroke="#38e8ff" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="16.5" r="1.1" fill="#38e8ff"/></svg>';
     }
     if (status === 'completed') {
       return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="rgba(52,211,153,0.16)" stroke="#34d399" stroke-width="1.8"/><path d="M8.5 12.2l2.3 2.4 4.8-5" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -1774,6 +1787,9 @@ export function renderHtml({ mcpApp = false } = {}) {
   }
 
   function phaseLabel(task) {
+    if (task.status === 'completed' && task.needsInput && !task.escalated) {
+      return '待回复确认 · ' + (task.step || 1) + ' 步' + (task.touchedFiles?.length ? (' · ' + task.touchedFiles.length + ' 文件') : '');
+    }
     if (task.status === 'completed') return '已完成 · ' + (task.step || 1) + ' 步' + (task.touchedFiles?.length ? (' · ' + task.touchedFiles.length + ' 文件') : '');
     if (task.status === 'stopped') return '已手动停止 · 第 ' + (task.step || 0) + ' 步';
     if (task.timedOut || task.phase === 'timeout') return '已达时长上限 · 已完成 ' + (task.step || 0) + ' 步' + (task.touchedFiles?.length ? (' · ' + task.touchedFiles.length + ' 文件') : '');
@@ -2157,6 +2173,7 @@ export function renderHtml({ mcpApp = false } = {}) {
         expandedId === t.id ? (t.timeline?.[t.timeline.length - 1]?.text || '') : '',
         expandedId === t.id ? (t.finalText?.length || 0) : 0,
         Boolean(t.escalated),
+        Boolean(t.needsInput),
         Boolean(t.timedOut),
         Array.isArray(t.guardrailWarnings) ? t.guardrailWarnings.length : 0,
         t.error || ''
@@ -2233,12 +2250,13 @@ export function renderHtml({ mcpApp = false } = {}) {
 
       return '<article class="task-card ' + esc(t.status) + '" data-id="' + esc(t.id) + '">'
         + '<div class="task-row" data-toggle="' + esc(t.id) + '">'
-        + '<div class="status-ic">' + statusIcon(t.status, t.timedOut) + '</div>'
+        + '<div class="status-ic">' + statusIcon(t.status, t.timedOut, t.needsInput && !t.escalated) + '</div>'
         + '<div class="task-main">'
         + '<div class="task-title-line"><span class="task-role" title="' + esc(t.promptPreview || t.role) + '">' + esc(t.role) + '</span>'
         + '<span class="eng-pill" style="color:' + col + '">' + esc((t.engine || '').toUpperCase()) + '</span>'
         + (t.timedOut ? '<span class="esc-pill" title="已达单次执行时长上限（并非报错崩溃），可点击右侧「↻ 续聊」或由主脑接手收尾">⏱️ 时长到限</span>' : '')
         + (t.escalated ? '<span class="esc-pill" title="本地模型遇到硬骨头，已请求交回主脑亲自处理">🙋 交回主脑</span>' : '')
+        + (t.needsInput && !t.escalated ? '<span class="ask-pill" title="本地模型发起了澄清反问 ([ASK_MAIN])，可由主脑带原 sessionId 回复或点击右侧「💬 回复」回答">💬 待回复</span>' : '')
         + (Array.isArray(t.guardrailWarnings) && t.guardrailWarnings.length ? '<span class="esc-pill" title="' + esc(t.guardrailWarnings.join('；')) + '">⚠️ 护栏提醒</span>' : '')
         + '</div>'
         + '<div class="task-sub"><span>' + esc(phaseLabel(t)) + '</span><span>·</span><span>' + fmtDuration(t.durationMs) + '</span></div>'
@@ -2246,7 +2264,7 @@ export function renderHtml({ mcpApp = false } = {}) {
         + '<div class="task-right">'
         + (cachePct > 0 ? ringGauge(cachePct, col) : '')
         + '<span class="model-tag" title="' + esc(t.model) + '">' + esc(t.model || t.engine) + '</span>'
-        + (t.status !== 'running' && t.sessionId ? '<button class="resume-btn" data-resume="' + esc(t.id) + '" title="带原上下文续聊追问">↻ 续聊</button>' : '')
+        + (t.status !== 'running' && t.sessionId ? '<button class="resume-btn" data-resume="' + esc(t.id) + '" title="' + (t.needsInput && !t.escalated ? '带原上下文回复澄清问题继续执行' : '带原上下文续聊追问') + '">' + (t.needsInput && !t.escalated ? '💬 回复' : '↻ 续聊') + '</button>' : '')
         + (t.status === 'running' ? '<button class="stop-btn" data-stop="' + esc(t.id) + '">停止</button>' : '')
         + '</div>'
         + '</div>'

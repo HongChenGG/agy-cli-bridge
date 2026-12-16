@@ -61,7 +61,7 @@ import {
   writeSettings
 } from '../lib/store.mjs';
 import { isPermissionAllowedInWorkspaceWrite, isWithinWorkspace } from '../lib/acp-client.mjs';
-import { clampMcpWaitMs, createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectEscalationSignal, IDE_MCP_MAX_WAIT_MS, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv, WEB_DEFAULT_WAIT_MS } from '../lib/runner.mjs';
+import { clampMcpWaitMs, createCliBridgeRunner, DEFAULT_TIMEOUT_MS, DEFAULT_WAIT_MS, detectAskMainSignal, detectEscalationSignal, IDE_MCP_MAX_WAIT_MS, isRecoverableStreamDrop, MAX_TIMEOUT_MS, MAX_WAIT_MS, normalizeWorkerEnv, WEB_DEFAULT_WAIT_MS } from '../lib/runner.mjs';
 import { createBridgeMcpServer, createStdioFrameParser, isMonitorHealthCurrent, probeMonitorHealth, TOOLS } from './cli-bridge-mcp.mjs';
 import { renderHtml, startMonitorServer } from '../sidecars/monitor/main.mjs';
 
@@ -808,6 +808,33 @@ rl.on('line', async line => {
       });
       // Even simulate rogue write after permission check to verify snapshot guardrail!
       writeFileSync(join(currentCwd, 'rogue-write.txt'), 'oops', 'utf8');
+    }
+    if (promptText.includes('TEST_ASK_AND_ESCALATE')) {
+      send({
+        method: 'session/update',
+        params: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '[ESCALATE_TO_MAIN]\\n[ASK_MAIN]\\n存在架构冲突需主脑直接接管' }
+          }
+        }
+      });
+      send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 60, outputTokens: 20, cacheReadTokens: 120 } } });
+      return;
+    }
+    if (promptText.includes('TEST_ASK_MAIN')) {
+      const hasAskRule = promptText.includes('[ASK_MAIN]');
+      send({
+        method: 'session/update',
+        params: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '[ASK_MAIN]\\n1. 请确认接口字段用 camelCase 还是 snake_case？（推荐 camelCase）\\nRULE_INJECTED=' + hasAskRule }
+          }
+        }
+      });
+      send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 60, outputTokens: 24, cacheReadTokens: 180 } } });
+      return;
     }
     const suffixTag = promptText.includes('切勿为了凑行数') ? ':ANTI_BIKESHED' : '';
     send({
@@ -1730,7 +1757,71 @@ setInterval(() => {}, 1000);
     'Monitor effort options must use English effort names (low/medium/high/xhigh/max)'
   );
 
-  console.log(`[PASS] agy-cli-bridge self-test suite passed (36/36 suites green, detectAllEngines=${elapsed}ms)!`);
+  // 37. [ASK_MAIN] clarification protocol: line-start detection, dedicated orchestratorHint, escalation precedence, MCP list & monitor UI badge
+  assert.equal(detectAskMainSignal('[ASK_MAIN]\n1. 请确认用方案 A 还是方案 B？'), true);
+  assert.equal(detectAskMainSignal('**[ASK_MAIN]** 需要确认接口字段命名'), true);
+  assert.equal(detectAskMainSignal('> [ask_main] 是否允许修改现有表结构？'), true);
+  assert.equal(detectAskMainSignal('已完成修改，并在 runner.mjs 中新增了 [ASK_MAIN] 澄清协议支持。'), false, 'Inline prose mentioning [ASK_MAIN] must NOT false-trigger needsInput');
+  assert.equal(detectAskMainSignal('normal completion output'), false);
+
+  const askDataDir = join(tempRoot, 'ask-main-data');
+  mkdirSync(askDataDir, { recursive: true });
+  const askRunner = createCliBridgeRunner({ dataDir: askDataDir });
+  try {
+    const askRes = await askRunner.runTask({
+      engine: 'acp',
+      model: acpCmdStr,
+      prompt: 'Run TEST_ASK_MAIN clarification scenario',
+      cwd: gitDir,
+      waitMs: 10_000
+    });
+    assert.equal(askRes.ok, true);
+    assert.equal(askRes.status, 'completed');
+    assert.equal(askRes.needsInput, true, 'Runner must flag needsInput=true when worker emits [ASK_MAIN]');
+    assert.equal(askRes.escalated, false);
+    assert.ok(askRes.finalText.includes('RULE_INJECTED=true'), 'ESCALATION_PROTOCOL_SUFFIX must instruct worker on [ASK_MAIN]');
+    assert.ok(
+      askRes.orchestratorHint?.includes('[ASK_MAIN]')
+        && askRes.orchestratorHint?.includes('sessionId')
+        && askRes.orchestratorHint?.includes('acp-sess-1')
+        && !askRes.orchestratorHint?.includes('已完成编码'),
+      `Expected dedicated [ASK_MAIN] clarification hint with sessionId, got: ${askRes.orchestratorHint}`
+    );
+    assert.ok(askRes.timeline.some(t => t.text.includes('澄清问题')), 'Timeline must record clarification event');
+
+    // Escalation must take precedence if both [ESCALATE_TO_MAIN] and [ASK_MAIN] appear
+    const bothRes = await askRunner.runTask({
+      engine: 'acp',
+      model: acpCmdStr,
+      prompt: 'Run TEST_ASK_AND_ESCALATE precedence scenario',
+      cwd: gitDir,
+      waitMs: 10_000
+    });
+    assert.equal(bothRes.escalated, true);
+    assert.equal(bothRes.needsInput, false, '[ESCALATE_TO_MAIN] must take precedence over [ASK_MAIN]');
+    assert.ok(bothRes.orchestratorHint?.includes('亲自接手修改'));
+
+    // MCP cli_list_engines compact task payload must preserve needsInput: true
+    const askMcp = createBridgeMcpServer({ dataDir: askDataDir });
+    const askListRes = await askMcp.handleToolCall('cli_list_engines', {});
+    const askListParsed = JSON.parse(askListRes.content[0].text);
+    const listedAsk = askListParsed.recentTasks.find(t => t.id === askRes.id);
+    const listedBoth = askListParsed.recentTasks.find(t => t.id === bothRes.id);
+    assert.equal(listedAsk?.needsInput, true, 'MCP recentTasks must expose needsInput: true');
+    assert.equal(listedBoth?.escalated, true);
+    assert.equal(listedBoth?.needsInput, undefined);
+  } finally {
+    askRunner.shutdown();
+  }
+  assert.ok(
+    monitorHtml.includes('.ask-pill')
+      && monitorHtml.includes('💬 待回复')
+      && monitorHtml.includes('待回复确认')
+      && monitorHtml.includes('💬 回复'),
+    'Monitor dashboard HTML must render [ASK_MAIN] clarification badge, phase label, and reply action'
+  );
+
+  console.log(`[PASS] agy-cli-bridge self-test suite passed (37/37 suites green, detectAllEngines=${elapsed}ms)!`);
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

@@ -30,8 +30,9 @@ Check active `rules/AGENTS.md` (or `cli_list_engines` -> `routing`):
    - **Post-Run Acceptance Triage SOP (Mandatory — never pause to ask the user "should I fix it or send it back?")**:
      1. Immediately inspect changes with `cli_workspace_diff({ cwd })`.
      2. **Small issues (≤ 25 lines, minor edge-case/condition/lint tweaks in context)** → Main model fixes directly via `edit_file` and runs verification.
-     3. **Large rework (> 25 lines, multi-spot/multi-file omissions, or failing tests while overall direction is sound)** → Send back immediately to the **same `sessionId`** (`{ sessionId, prompt, cwd, engine }`) to leverage 95%+ KV cache, then re-verify with `cli_workspace_diff`.
-     4. **Core logic derailed / `escalated: true` / still broken after 1 bounce** → Stop delegating and take over directly in the main model.
+     3. **Clarification requested (`needsInput: true` / `[ASK_MAIN]`)** → Not an error and not done: if answerable from existing requirements/codebase context, reply directly using the same `sessionId` so the local worker resumes with warm KV cache; if user preference or product trade-off is needed, ask the user first and then reply on the same `sessionId`.
+     4. **Large rework (> 25 lines, multi-spot/multi-file omissions, or failing tests while overall direction is sound)** → Send back immediately to the **same `sessionId`** (`{ sessionId, prompt, cwd, engine }`) to leverage 95%+ KV cache, then re-verify with `cli_workspace_diff`.
+     5. **Core logic derailed / `escalated: true` / still broken after 1 bounce** → Stop delegating and take over directly in the main model.
    - Physical guardrails: runner captures Git HEAD + workspace snapshots before/after execution and reports `guardrailWarnings` if a read-only run mutates files or unexpected `git commit` changes HEAD.
 3. **`cli_workspace_diff`**
    - Fast read-only Git review tool (`{ cwd, file?, maxChars? }`) returning `branch`, `status` (with `-uall`), `stat`, and unified `diff` including **untracked new file contents** in <100ms.
